@@ -227,20 +227,18 @@ bool isOrderReturn(Order order) {
 /// have the service in [Order.comment], so this remains compatible with the
 /// existing saved data as well as newly imported orders.
 String orderDeliveryService(Order order) {
-  const services = [
-    'Почта России',
-    'Яндекс',
-    'Яндекс Доставка',
-    'СДЭК',
-    'Boxberry',
-    '5Post',
-    'DPD',
-    'DHL',
-  ];
   final source = '${order.comment} ${order.avitoStatus}'.toLowerCase();
-  for (final service in services) {
-    if (source.contains(service.toLowerCase())) return service;
+  // Avito text is present in every marketplace order, so it must be the
+  // fallback only. Real carrier names take priority, especially Russian Post.
+  if (source.contains('почта россии') || source.contains('почты россии')) {
+    return 'Почта России';
   }
+  if (source.contains('сдэк') || source.contains('cdek')) return 'СДЭК';
+  if (source.contains('яндекс')) return 'Яндекс';
+  if (source.contains('boxberry')) return 'Boxberry';
+  if (source.contains('5post')) return '5Post';
+  if (source.contains('dpd')) return 'DPD';
+  if (source.contains('dhl')) return 'DHL';
   return order.source == 'avito' ? 'Авито' : 'Доставка';
 }
 

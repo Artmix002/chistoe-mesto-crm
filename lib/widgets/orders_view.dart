@@ -47,12 +47,9 @@ class _OrdersViewState extends State<OrdersView> {
 
   static const _statusTitles = {
     'all': 'Все',
-    'active': 'Активные',
     'action': 'Действие',
     'shipped': 'В доставке',
     'returned': 'Возвраты',
-    'done': 'Завершены',
-    'canceled': 'Отменены',
   };
 
   String _lastSyncLabel(int milliseconds) {
@@ -119,33 +116,42 @@ class _OrdersViewState extends State<OrdersView> {
   bool _isReturn(Order order) =>
       order.status == 'returned' && !_isClosedReturn(order);
 
+  bool _isWorkingOrder(Order order) =>
+      order.status != 'done' &&
+      order.status != 'canceled' &&
+      !_isClosedReturn(order);
+
   bool _isInDelivery(Order order) {
     if (_isClosedReturn(order)) return false;
     if (order.status != 'shipped') return false;
     return !order.avitoStatus.toLowerCase().contains('возврат');
   }
 
-  bool _isActive(Order order) {
-    if (_isClosedReturn(order)) return false;
-    if (order.status == 'new' || order.status == 'shipped') return true;
-    return _isReturn(order);
-  }
+  bool _isLabelEligible(Order order) =>
+      _isWorkingOrder(order) && _requiresAction(order);
 
   double get _inDeliverySum => widget.orders
       .where(_isInDelivery)
       .fold<double>(0, (sum, order) => sum + order.amount);
 
-  int get _activeCount => widget.orders.where(_isActive).length;
+  int get _activeCount => widget.orders.where(_isLabelEligible).length;
 
   int get _returnsCount => widget.orders.where(_isReturn).length;
+
+  int get _inDeliveryUnits => widget.orders
+      .where(_isInDelivery)
+      .fold<int>(0, (sum, order) => sum + order.quantity.round());
+
+  int get _returnUnits => widget.orders
+      .where(_isReturn)
+      .fold<int>(0, (sum, order) => sum + order.quantity.round());
 
   List<Order> get _filtered {
     final text = query.trim().toLowerCase();
     final list = widget.orders.where((order) {
+      if (!_isWorkingOrder(order)) return false;
       if (status == 'action') {
         if (!_requiresAction(order)) return false;
-      } else if (status == 'active') {
-        if (!_isActive(order)) return false;
       } else if (status == 'returned') {
         if (!_isReturn(order)) return false;
       } else if (status != 'all' && order.status != status) {
@@ -173,13 +179,14 @@ class _OrdersViewState extends State<OrdersView> {
       _filtered.fold<double>(0, (sum, order) => sum + order.amount);
 
   int _count(String value) {
-    if (value == 'all') return widget.orders.length;
+    if (value == 'all') return widget.orders.where(_isWorkingOrder).length;
     if (value == 'action') {
-      return widget.orders.where(_requiresAction).length;
+      return widget.orders.where(_isLabelEligible).length;
     }
-    if (value == 'active') return _activeCount;
     if (value == 'returned') return _returnsCount;
-    return widget.orders.where((order) => order.status == value).length;
+    return widget.orders
+        .where((order) => _isWorkingOrder(order) && order.status == value)
+        .length;
   }
 
   @override
@@ -331,8 +338,8 @@ class _OrdersViewState extends State<OrdersView> {
                 onPressed: widget.onShowLabels == null || _activeCount == 0
                     ? null
                     : () => widget.onShowLabels!(
-                        widget.orders.where(_isActive).toList(),
-                        'Этикетки активных заказов',
+                        widget.orders.where(_isLabelEligible).toList(),
+                        'Этикетки заказов в работе',
                       ),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: Colors.white,
@@ -386,20 +393,24 @@ class _OrdersViewState extends State<OrdersView> {
           Row(
             children: [
               _stat(
-                'Всего заказов',
-                '${widget.orders.length}',
+                'Требуют действия',
+                '$_activeCount',
                 Icons.inventory_2_outlined,
               ),
               const SizedBox(width: 10),
-              _stat('Активные', '$_activeCount', Icons.local_shipping_outlined),
-              const SizedBox(width: 10),
               _stat(
-                'В доставке',
+                'В доставке, ₽',
                 '${_inDeliverySum.toStringAsFixed(0)} ₽',
                 Icons.payments_outlined,
               ),
               const SizedBox(width: 10),
-              _stat('Возвраты', '$_returnsCount', Icons.keyboard_return),
+              _stat(
+                'К покупателю',
+                '$_inDeliveryUnits шт',
+                Icons.local_shipping_outlined,
+              ),
+              const SizedBox(width: 10),
+              _stat('На возврате', '$_returnUnits шт', Icons.keyboard_return),
             ],
           ),
         ],
@@ -744,16 +755,17 @@ class _OrdersViewState extends State<OrdersView> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      IconButton(
-                        tooltip: 'Этикетка 58x40 мм',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: widget.onShowLabels == null
-                            ? null
-                            : () => widget.onShowLabels!([
-                                order,
-                              ], 'Этикетка заказа №${order.number}'),
-                        icon: const Icon(Icons.print_outlined, size: 18),
-                      ),
+                      if (_isLabelEligible(order))
+                        IconButton(
+                          tooltip: 'Этикетка 58x40 мм',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: widget.onShowLabels == null
+                              ? null
+                              : () => widget.onShowLabels!([
+                                  order,
+                                ], 'Этикетка заказа №${order.number}'),
+                          icon: const Icon(Icons.print_outlined, size: 18),
+                        ),
                       IconButton(
                         tooltip: 'Изменить',
                         visualDensity: VisualDensity.compact,

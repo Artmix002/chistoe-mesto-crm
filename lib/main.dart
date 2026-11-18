@@ -16824,65 +16824,71 @@ end tell
     }
   }
 
+  void _mergeReturnedUnitIntoStock(Product moved) {
+    if (moved.status != 'in_stock' || moved.sku.trim().isEmpty) return;
+    final target = products.cast<Product?>().firstWhere(
+      (candidate) =>
+          candidate != null &&
+          candidate.id != moved.id &&
+          candidate.status == 'in_stock' &&
+          candidate.sku.trim() == moved.sku.trim() &&
+          candidate.deliveryId == moved.deliveryId,
+      orElse: () => null,
+    );
+    if (target == null) return;
+    target
+      ..quantity += moved.quantity
+      ..updatedAt = DateTime.now().millisecondsSinceEpoch;
+    final events = [...target.statusEvents, ...moved.statusEvents]
+      ..sort((a, b) => a.at.compareTo(b.at));
+    target.statusEvents = events;
+    if (target.statusEvents.length > 50) {
+      target.statusEvents = target.statusEvents.sublist(
+        target.statusEvents.length - 50,
+      );
+    }
+    products.removeWhere((product) => product.id == moved.id);
+  }
+
   Future<void> _changeProductStatus(Product item, String status) async {
     if (!_canEdit('stock') || item.status == status) return;
-    var moveQty = item.quantity <= 0 ? 1.0 : item.quantity;
-    if (item.quantity > 1) {
-      final controller = TextEditingController(text: '1');
-      final value = await showDialog<double?>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Сколько единиц?'),
-          content: TextField(
-            controller: controller,
-            keyboardType: TextInputType.number,
-            autofocus: true,
-            decoration: const InputDecoration(
-              labelText: 'Количество',
-              helperText: 'Остальные останутся в прежнем статусе',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Отмена'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, item.quantity),
-              child: const Text('Все'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(
-                dialogContext,
-                double.tryParse(controller.text.trim().replaceAll(',', '.')) ??
-                    0,
-              ),
-              child: const Text('Перенести'),
-            ),
-          ],
-        ),
-      );
-      if (value == null || !mounted) return;
-      moveQty = value.clamp(1, item.quantity);
-    }
+    // Status movement always concerns one physical unit. If a SKU has several
+    // units, the moved unit is split into its own row automatically.
+    final moveQty = item.quantity <= 1 ? item.quantity : 1.0;
     var sale = item.salePrice;
+    var soldAt = DateTime.now();
     if (status == 'sold') {
       final price = TextEditingController(
         text: (item.salePrice > 0 ? item.salePrice : item.myPrice)
             .toStringAsFixed(0),
       );
-      final result = await showDialog<double?>(
+      final date = TextEditingController(
+        text:
+            '${soldAt.year.toString().padLeft(4, '0')}-${soldAt.month.toString().padLeft(2, '0')}-${soldAt.day.toString().padLeft(2, '0')}',
+      );
+      final result = await showDialog<({double price, DateTime date})?>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('Цена продажи за единицу'),
-          content: TextField(
-            controller: price,
-            keyboardType: TextInputType.number,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: 'Сумма за 1 шт, ₽',
-              helperText: 'Количество: ${_orderQuantity(moveQty)} шт',
-            ),
+          title: const Text('Продажа товара'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: price,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Цена продажи, ₽'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: date,
+                keyboardType: TextInputType.datetime,
+                decoration: const InputDecoration(
+                  labelText: 'Дата продажи',
+                  helperText: 'По умолчанию сегодня, формат ГГГГ-ММ-ДД',
+                ),
+              ),
+            ],
           ),
           actions: [
             TextButton(
@@ -16890,27 +16896,41 @@ end tell
               child: const Text('Отмена'),
             ),
             ElevatedButton(
-              onPressed: () => Navigator.pop(
-                dialogContext,
-                double.tryParse(price.text.trim().replaceAll(',', '.')) ?? 0,
-              ),
+              onPressed: () {
+                final value = double.tryParse(
+                  price.text.trim().replaceAll(',', '.'),
+                );
+                final valueDate = DateTime.tryParse(date.text.trim());
+                if (value == null || value < 0 || valueDate == null) return;
+                Navigator.pop(dialogContext, (price: value, date: valueDate));
+              },
               child: const Text('Сохранить'),
             ),
           ],
         ),
       );
       if (result == null || !mounted) return;
-      sale = result;
+      sale = result.price;
+      soldAt = result.date;
+      price.dispose();
+      date.dispose();
     }
     final now = DateTime.now().millisecondsSinceEpoch;
+    final soldAtMilliseconds = soldAt.millisecondsSinceEpoch;
+    late Product moved;
     if (moveQty >= item.quantity) {
-      item.recordStatusEvent(status, item.quantity);
+      item.recordStatusEvent(
+        status,
+        item.quantity,
+        at: status == 'sold' ? soldAt : null,
+      );
       item
         ..status = status
         ..sold = status == 'sold'
-        ..soldAt = status == 'sold' ? now : 0
+        ..soldAt = status == 'sold' ? soldAtMilliseconds : 0
         ..salePrice = status == 'sold' ? sale : item.salePrice
         ..updatedAt = now;
+      moved = item;
     } else {
       final part = Product(
         id: 'product-${DateTime.now().microsecondsSinceEpoch}',
@@ -16938,17 +16958,23 @@ end tell
         saleBasePrice: item.saleBasePrice,
         myPriceOverride: item.myPriceOverride,
         sold: status == 'sold',
-        soldAt: status == 'sold' ? now : 0,
+        soldAt: status == 'sold' ? soldAtMilliseconds : 0,
         status: status,
         salePrice: status == 'sold' ? sale : 0,
         updatedAt: now,
       );
-      part.recordStatusEvent(status, moveQty);
+      part.recordStatusEvent(
+        status,
+        moveQty,
+        at: status == 'sold' ? soldAt : null,
+      );
       item
         ..quantity = item.quantity - moveQty
         ..updatedAt = now;
       products.add(part);
+      moved = part;
     }
+    _mergeReturnedUnitIntoStock(moved);
     setState(() {});
     await _saveCrmData();
     _enqueueCloudSnapshot('Товар на продажу', 'Товар ${item.id}');

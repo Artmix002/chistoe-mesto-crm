@@ -351,12 +351,12 @@ class Product {
 }
 
 extension ProductStatusRecording on Product {
-  void recordStatusEvent(String status, double quantity) {
+  void recordStatusEvent(String status, double quantity, {DateTime? at}) {
     final events = List<ProductStatusEvent>.from(statusEvents)
       ..add(
         ProductStatusEvent(
           status: status,
-          at: DateTime.now().toIso8601String(),
+          at: (at ?? DateTime.now()).toIso8601String(),
           quantity: quantity,
         ),
       );
