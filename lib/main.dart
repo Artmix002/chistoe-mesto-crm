@@ -13442,20 +13442,23 @@ $instructions
 
   Future<void> _importProductFromAvito() async {
     if (!_canEdit('stock')) return;
-    final link = TextEditingController();
-    final url = await showDialog<String>(
+    final links = TextEditingController();
+    final urls = await showDialog<List<String>>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Добавить товар с Авито'),
+        title: const Text('Добавить товары с Авито'),
         content: SizedBox(
-          width: 460,
+          width: 540,
           child: TextField(
-            controller: link,
+            controller: links,
             autofocus: true,
-            keyboardType: TextInputType.url,
+            minLines: 5,
+            maxLines: 10,
             decoration: const InputDecoration(
-              labelText: 'Ссылка на ваше объявление Авито',
-              hintText: 'https://www.avito.ru/..._1234567890',
+              labelText: 'Ссылки на ваши объявления Авито',
+              hintText:
+                  'По одной ссылке в строке. Можно вставить сразу список.',
+              alignLabelWithHint: true,
             ),
           ),
         ),
@@ -13465,15 +13468,40 @@ $instructions
             child: const Text('Отмена'),
           ),
           FilledButton.icon(
-            onPressed: () => Navigator.pop(dialogContext, link.text.trim()),
+            onPressed: () {
+              final parsed = RegExp(r'https?://[^\s,;]+')
+                  .allMatches(links.text)
+                  .map((match) => match.group(0)!.trim())
+                  .where((url) => url.isNotEmpty)
+                  .toSet()
+                  .toList();
+              Navigator.pop(dialogContext, parsed);
+            },
             icon: const Icon(Icons.cloud_download_outlined),
-            label: const Text('Заполнить'),
+            label: const Text('Импортировать'),
           ),
         ],
       ),
     );
-    link.dispose();
-    if (url == null || url.isEmpty) return;
+    links.dispose();
+    if (urls == null || urls.isEmpty) return;
+
+    for (var index = 0; index < urls.length; index++) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('Авито: ${index + 1} из ${urls.length}'),
+        ),
+      );
+      await _importProductFromAvitoUrl(urls[index]);
+    }
+  }
+
+  /// Chrome and its extension accept one page-import request at a time, so a
+  /// batch deliberately goes through the supplied links sequentially.
+  Future<void> _importProductFromAvitoUrl(String url) async {
+    if (!_canEdit('stock')) return;
 
     final itemId = _avitoIdFromUrl(url);
     if (itemId.isEmpty) {
