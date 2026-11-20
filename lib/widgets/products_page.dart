@@ -2761,163 +2761,112 @@ class _ProductCatalogState extends State<_ProductCatalog> {
 
   Widget _tile(Product p) {
     final name = p.name.trim().isEmpty ? 'Без названия' : p.name;
+    final title = p.sku.trim().isNotEmpty ? p.sku : name;
     final firstPhoto = p.photos.isEmpty ? '' : p.photos.first;
     final isSelected = selected.contains(p.id);
-    final delivery = _deliveryTitle(p.deliveryId, widget.deliveries);
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final surface = dark ? const Color(0xFF161C27) : Colors.white;
-    final border = dark ? const Color(0xFF2B3445) : const Color(0xFFE2E8F0);
-    final muted = dark ? const Color(0xFF9CA8BA) : const Color(0xFF667085);
-    return TweenAnimationBuilder<double>(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      tween: Tween(begin: 0, end: 1),
-      builder: (context, value, child) => Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(0, 8 * (1 - value)),
-          child: child,
-        ),
-      ),
-      child: Material(
-        color: surface,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: selectMode
-              ? () => setState(
-                  () => isSelected ? selected.remove(p.id) : selected.add(p.id),
-                )
-              : () => _showDetails(
-                  context,
-                  p,
-                  widget.mediaBaseUrl,
-                  widget.canEdit,
-                  widget.onEditProduct,
-                  widget.deliveries,
-                  widget.onDeleteProduct,
-                  widget.feedSkus,
-                  widget.feedSkusLoaded,
-                ),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 72),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: isSelected ? const Color(0xFF4F46E5) : border,
+    return ListTile(
+      leading: selectMode
+          ? Checkbox(
+              value: isSelected,
+              onChanged: (_) => setState(() {
+                if (isSelected) {
+                  selected.remove(p.id);
+                } else {
+                  selected.add(p.id);
+                }
+              }),
+            )
+          : firstPhoto.isEmpty
+          ? const CircleAvatar(child: Icon(Icons.shopping_bag_outlined))
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: CachedPhoto(
+                url: _mediaPhotoUrl(firstPhoto, widget.mediaBaseUrl),
+                width: 48,
+                height: 48,
               ),
-              color: isSelected
-                  ? const Color(0xFF4F46E5).withValues(alpha: .08)
-                  : null,
             ),
-            child: Row(
+      title: Text(title),
+      subtitle: Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(text: [name, if (p.size.isNotEmpty) p.size].join(' · ')),
+            const TextSpan(text: ' · '),
+            if (p.onSale) ...[
+              TextSpan(
+                text: '${_fmtMoney(p.saleOldPrice)} ₽',
+                style: TextStyle(
+                  decoration: TextDecoration.lineThrough,
+                  color: Theme.of(context).hintColor,
+                ),
+              ),
+              TextSpan(
+                text: ' ${_fmtMoney(p.saleNewPrice)} ₽',
+                style: const TextStyle(
+                  color: Color(0xFFDC2626),
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ] else
+              TextSpan(
+                text: 'Моя цена: ${_fmtMoney(p.myPrice)} ₽',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+          ],
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: selectMode
+          ? null
+          : Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                SizedBox(
-                  width: 62,
-                  child: selectMode
-                      ? Checkbox(
-                          value: isSelected,
-                          onChanged: (_) => setState(
-                            () => isSelected
-                                ? selected.remove(p.id)
-                                : selected.add(p.id),
-                          ),
-                        )
-                      : ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: SizedBox(
-                            width: 52,
-                            height: 52,
-                            child: firstPhoto.isEmpty
-                                ? ColoredBox(
-                                    color: dark
-                                        ? const Color(0xFF222A38)
-                                        : const Color(0xFFF1F5F9),
-                                    child: Icon(
-                                      Icons.inventory_2_outlined,
-                                      color: muted,
-                                    ),
-                                  )
-                                : CachedPhoto(
-                                    url: _mediaPhotoUrl(
-                                      firstPhoto,
-                                      widget.mediaBaseUrl,
-                                    ),
-                                    fit: BoxFit.cover,
-                                  ),
-                          ),
-                        ),
-                ),
-                SizedBox(
-                  width: 84,
-                  child: Text(
-                    p.sku.isEmpty ? '—' : p.sku,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-                Expanded(
-                  flex: 4,
-                  child: Text(
-                    name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Text(
-                    delivery.isEmpty ? '—' : delivery,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: muted),
-                  ),
-                ),
-                SizedBox(
-                  width: 100,
-                  child: Text(
-                    '${_fmtMoney(p.onSale ? p.saleNewPrice : p.myPrice)} ₽',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                SizedBox(
-                  width: 58,
-                  child: Text(
-                    '${_fmtNumber(p.quantity)} шт',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-                SizedBox(width: 105, child: _statusMenu(p)),
-                SizedBox(width: 112, child: _feedBadge(p)),
-                if (!selectMode)
-                  SizedBox(
-                    width: 36,
-                    child: IconButton(
-                      tooltip: 'Открыть карточку',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => _showDetails(
-                        context,
-                        p,
-                        widget.mediaBaseUrl,
-                        widget.canEdit,
-                        widget.onEditProduct,
-                        widget.deliveries,
-                        widget.onDeleteProduct,
-                        widget.feedSkus,
-                        widget.feedSkusLoaded,
+                _AvitoPill(product: p),
+                const SizedBox(width: 6),
+                if (p.marketplaceKey.isNotEmpty)
+                  _MarketplacePill(product: p)
+                else
+                  const SizedBox(width: 104, height: 30),
+                const SizedBox(width: 6),
+                if (widget.onStatusChanged == null)
+                  _StatusPill(product: p)
+                else
+                  PopupMenuButton<String>(
+                    tooltip: 'Изменить статус',
+                    onSelected: (value) => widget.onStatusChanged!(p, value),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'in_stock',
+                        child: Text('В наличии'),
                       ),
-                      icon: const Icon(Icons.chevron_right_rounded),
-                    ),
+                      PopupMenuItem(value: 'shipped', child: Text('Отправлен')),
+                      PopupMenuItem(value: 'returned', child: Text('Возврат')),
+                      PopupMenuItem(value: 'sold', child: Text('Продан')),
+                    ],
+                    child: _StatusPill(product: p),
                   ),
               ],
             ),
-          ),
-        ),
-      ),
+      onTap: selectMode
+          ? () => setState(() {
+              if (isSelected) {
+                selected.remove(p.id);
+              } else {
+                selected.add(p.id);
+              }
+            })
+          : () => _showDetails(
+              context,
+              p,
+              widget.mediaBaseUrl,
+              widget.canEdit,
+              widget.onEditProduct,
+              widget.deliveries,
+              widget.onDeleteProduct,
+              widget.feedSkus,
+              widget.feedSkusLoaded,
+            ),
     );
   }
 
@@ -3069,57 +3018,6 @@ class _ProductCatalogState extends State<_ProductCatalog> {
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _tableHeader(Color muted, Color border) {
-    Widget label(String text, {int flex = 0, double? width}) => SizedBox(
-      width: width,
-      child: flex == 0
-          ? Text(
-              text,
-              style: TextStyle(
-                fontSize: 10,
-                color: muted,
-                fontWeight: FontWeight.w800,
-              ),
-            )
-          : null,
-    );
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF111722)
-            : const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: border),
-      ),
-      child: Row(
-        children: [
-          label('ФОТО', width: 62),
-          label('АРТИКУЛ', width: 84),
-          const Expanded(
-            flex: 4,
-            child: Text(
-              'НАЗВАНИЕ',
-              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800),
-            ),
-          ),
-          const Expanded(
-            flex: 2,
-            child: Text(
-              'ПОСТАВКА',
-              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800),
-            ),
-          ),
-          label('ЦЕНА', width: 100),
-          label('КОЛ-ВО', width: 58),
-          label('СТАТУС', width: 105),
-          label('АВИТО', width: 112),
-          const SizedBox(width: 36),
-        ],
       ),
     );
   }
@@ -3438,9 +3336,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
               ),
             ),
           )
-        else if (!group) ...[
-          _tableHeader(muted, border),
-          const SizedBox(height: 6),
+        else if (!group)
           AnimatedSwitcher(
             duration: const Duration(milliseconds: 220),
             switchInCurve: Curves.easeOutCubic,
@@ -3453,8 +3349,8 @@ class _ProductCatalogState extends State<_ProductCatalog> {
               separatorBuilder: (_, _) => const SizedBox(height: 6),
               itemBuilder: (context, index) => _tile(items[index]),
             ),
-          ),
-        ] else
+          )
+        else
           for (final entry in _groups(items).entries)
             ExpansionTile(
               key: PageStorageKey(entry.key),
