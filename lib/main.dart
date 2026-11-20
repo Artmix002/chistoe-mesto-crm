@@ -13385,6 +13385,7 @@ $instructions
       onImportExcel: _importProductsExcel,
       onImportAvito: _importAvitoExcel,
       onBulkUpdate: _bulkUpdateProducts,
+      onReconcile: _applyProductReconciliation,
       onSalePriceChanged: _updateProductSalePrice,
       onSale: _applySale,
       onAvitoSync: _syncWithAvito,
@@ -16822,6 +16823,42 @@ end tell
         SnackBar(content: Text('Импорт: добавлено $added, обновлено $updated')),
       );
     }
+  }
+
+  Future<void> _applyProductReconciliation(
+    List<ProductReconciliation> changes,
+  ) async {
+    if (!_canEdit('stock') || changes.isEmpty) return;
+    final now = DateTime.now();
+    final movedToStock = <Product>[];
+    for (final change in changes) {
+      final product = products.cast<Product?>().firstWhere(
+        (item) => item?.id == change.productId,
+        orElse: () => null,
+      );
+      if (product == null) continue;
+      final statusChanged = product.status != change.status;
+      final quantityChanged =
+          (product.quantity - change.actualQuantity).abs() > .0001;
+      if (!statusChanged && !quantityChanged) continue;
+      product
+        ..quantity = change.actualQuantity
+        ..status = change.status
+        ..sold = change.status == 'sold'
+        ..soldAt = change.status == 'sold' ? now.millisecondsSinceEpoch : 0
+        ..salePrice = change.status == 'sold' ? product.myPrice : 0
+        ..updatedAt = now.millisecondsSinceEpoch;
+      product.recordStatusEvent(change.status, change.actualQuantity, at: now);
+      if (change.status == 'in_stock') movedToStock.add(product);
+    }
+    for (final product in movedToStock) {
+      if (products.any((item) => item.id == product.id)) {
+        _mergeReturnedUnitIntoStock(product);
+      }
+    }
+    setState(() {});
+    await _saveCrmData();
+    _enqueueCloudSnapshot('Товар на продажу', 'Сверка остатков');
   }
 
   void _mergeReturnedUnitIntoStock(Product moved) {

@@ -12,6 +12,18 @@ import '../models.dart';
 import '../avito_catalog.dart';
 import 'product_finance_dashboard.dart';
 
+class ProductReconciliation {
+  const ProductReconciliation({
+    required this.productId,
+    required this.actualQuantity,
+    required this.status,
+  });
+
+  final String productId;
+  final double actualQuantity;
+  final String status;
+}
+
 class ProductsPage extends StatelessWidget {
   const ProductsPage({
     super.key,
@@ -37,6 +49,7 @@ class ProductsPage extends StatelessWidget {
     this.onImportExcel,
     this.onImportAvito,
     this.onBulkUpdate,
+    this.onReconcile,
     this.onSale,
     this.onSalePriceChanged,
     required this.onStartProduct,
@@ -81,6 +94,7 @@ class ProductsPage extends StatelessWidget {
     String? category,
   })?
   onBulkUpdate;
+  final Future<void> Function(List<ProductReconciliation> changes)? onReconcile;
   final Future<void> Function(List<Product> products, double percent)? onSale;
   final Future<void> Function(Product product, double price)?
   onSalePriceChanged;
@@ -363,6 +377,12 @@ class ProductsPage extends StatelessWidget {
                 icon: const Icon(Icons.refresh, size: 18),
                 label: const Text('Обновить товары'),
               ),
+            if (canEdit && onReconcile != null)
+              OutlinedButton.icon(
+                onPressed: () => _openReconciliation(context),
+                icon: const Icon(Icons.fact_check_outlined, size: 18),
+                label: const Text('Сверка остатков'),
+              ),
             OutlinedButton.icon(
               onPressed: onNewDelivery,
               icon: const Icon(Icons.local_shipping_outlined, size: 18),
@@ -544,10 +564,332 @@ class ProductsPage extends StatelessWidget {
     );
   }
 
+  Future<void> _openReconciliation(BuildContext context) async {
+    final changes = await showDialog<List<ProductReconciliation>>(
+      context: context,
+      builder: (_) => _StockReconciliationDialog(
+        products: items,
+        deliveries: deliveries,
+        initialDeliveryId: selectedDeliveryId,
+        mediaBaseUrl: mediaBaseUrl,
+      ),
+    );
+    if (changes == null || changes.isEmpty || onReconcile == null) return;
+    await onReconcile!(changes);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Сверка сохранена: исправлено ${changes.length} поз.'),
+      ),
+    );
+  }
+
   static String _number(double v) =>
       v == v.roundToDouble() ? v.toInt().toString() : '$v';
   static String _money(double v) =>
       v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(2);
+}
+
+class _StockReconciliationDialog extends StatefulWidget {
+  const _StockReconciliationDialog({
+    required this.products,
+    required this.deliveries,
+    required this.initialDeliveryId,
+    required this.mediaBaseUrl,
+  });
+
+  final List<Product> products;
+  final List<Delivery> deliveries;
+  final String initialDeliveryId;
+  final String mediaBaseUrl;
+
+  @override
+  State<_StockReconciliationDialog> createState() =>
+      _StockReconciliationDialogState();
+}
+
+class _StockReconciliationDialogState
+    extends State<_StockReconciliationDialog> {
+  late String _deliveryId = widget.initialDeliveryId;
+  var _index = 0;
+  final Map<String, TextEditingController> _quantities = {};
+  final Map<String, String> _statuses = {};
+
+  List<Product> get _products =>
+      widget.products
+          .where((product) => product.status != 'sold')
+          .where(
+            (product) =>
+                _deliveryId.isEmpty || product.deliveryId == _deliveryId,
+          )
+          .where((product) => product.sku.trim().isNotEmpty)
+          .toList()
+        ..sort((a, b) => a.sku.compareTo(b.sku));
+
+  TextEditingController _quantity(Product product) => _quantities.putIfAbsent(
+    product.id,
+    () => TextEditingController(text: _fmtNumber(product.quantity)),
+  );
+
+  String _status(Product product) => _statuses[product.id] ?? product.status;
+
+  @override
+  void dispose() {
+    for (final controller in _quantities.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final products = _products;
+    if (_index >= products.length && products.isNotEmpty)
+      _index = products.length - 1;
+    final product = products.isEmpty ? null : products[_index];
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final muted = dark ? const Color(0xFF9CA8BA) : const Color(0xFF667085);
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.fact_check_outlined, color: Color(0xFF4F46E5)),
+          SizedBox(width: 10),
+          Text('Сверка остатков'),
+        ],
+      ),
+      content: SizedBox(
+        width: 520,
+        child: products.isEmpty
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 28),
+                child: Text('В выбранной поставке нет товаров для сверки.'),
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  DropdownButtonFormField<String>(
+                    value: _deliveryId,
+                    decoration: const InputDecoration(
+                      labelText: 'Что сверяем',
+                      prefixIcon: Icon(Icons.local_shipping_outlined),
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text('Все товары'),
+                      ),
+                      for (final delivery in widget.deliveries)
+                        DropdownMenuItem(
+                          value: delivery.id,
+                          child: Text('#${delivery.number} ${delivery.name}'),
+                        ),
+                    ],
+                    onChanged: (value) => setState(() {
+                      _deliveryId = value ?? '';
+                      _index = 0;
+                    }),
+                  ),
+                  const SizedBox(height: 18),
+                  LinearProgressIndicator(
+                    value: (_index + 1) / products.length,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Артикул ${_index + 1} из ${products.length}',
+                    style: TextStyle(color: muted, fontSize: 12),
+                  ),
+                  const SizedBox(height: 18),
+                  _reconciliationCard(product!, muted),
+                ],
+              ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Отмена'),
+        ),
+        if (products.isNotEmpty) ...[
+          IconButton(
+            tooltip: 'Предыдущий артикул',
+            onPressed: _index == 0 ? null : () => setState(() => _index--),
+            icon: const Icon(Icons.chevron_left_rounded),
+          ),
+          IconButton(
+            tooltip: 'Следующий артикул',
+            onPressed: _index >= products.length - 1
+                ? null
+                : () => setState(() => _index++),
+            icon: const Icon(Icons.chevron_right_rounded),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(context, _changes(products)),
+            icon: const Icon(Icons.check),
+            label: const Text('Сохранить сверку'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _reconciliationCard(Product product, Color muted) {
+    final controller = _quantity(product);
+    final actual =
+        double.tryParse(controller.text.replaceAll(',', '.')) ??
+        product.quantity;
+    final delta = actual - product.quantity;
+    final deltaColor = delta == 0
+        ? const Color(0xFF16A34A)
+        : delta > 0
+        ? const Color(0xFF2563EB)
+        : const Color(0xFFDC2626);
+    final photo = product.photos.isEmpty ? '' : product.photos.first;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: const Color(0xFF4F46E5).withValues(alpha: .28),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  width: 58,
+                  height: 58,
+                  child: photo.isEmpty
+                      ? const ColoredBox(
+                          color: Color(0xFFF1F5F9),
+                          child: Icon(Icons.inventory_2_outlined),
+                        )
+                      : CachedPhoto(
+                          url: _mediaPhotoUrl(photo, widget.mediaBaseUrl),
+                          fit: BoxFit.cover,
+                        ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'арт. ${product.sku}',
+                      style: const TextStyle(
+                        color: Color(0xFF4F46E5),
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      product.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: _fact(
+                  'По CRM',
+                  '${_fmtNumber(product.quantity)} шт',
+                  muted,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'Фактически, шт',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _fact(
+                  'Разница',
+                  '${delta > 0 ? '+' : ''}${_fmtNumber(delta)} шт',
+                  deltaColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          DropdownButtonFormField<String>(
+            value: _status(product),
+            decoration: const InputDecoration(labelText: 'Статус по факту'),
+            items: const [
+              DropdownMenuItem(value: 'in_stock', child: Text('В наличии')),
+              DropdownMenuItem(value: 'shipped', child: Text('Отправлен')),
+              DropdownMenuItem(value: 'returned', child: Text('Возврат')),
+              DropdownMenuItem(value: 'sold', child: Text('Продан')),
+            ],
+            onChanged: (value) =>
+                setState(() => _statuses[product.id] = value ?? product.status),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _fact(String label, String value, Color color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .09),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 11)),
+        const SizedBox(height: 3),
+        Text(
+          value,
+          style: TextStyle(color: color, fontWeight: FontWeight.w800),
+        ),
+      ],
+    ),
+  );
+
+  List<ProductReconciliation> _changes(List<Product> products) => products
+      .map((product) {
+        final actual = double.tryParse(
+          _quantity(product).text.replaceAll(',', '.'),
+        );
+        final status = _status(product);
+        if (actual == null ||
+            actual < 0 ||
+            (actual - product.quantity).abs() < .0001 &&
+                status == product.status) {
+          return null;
+        }
+        return ProductReconciliation(
+          productId: product.id,
+          actualQuantity: actual,
+          status: status,
+        );
+      })
+      .whereType<ProductReconciliation>()
+      .toList();
 }
 
 double _revenue(List<Product> items, Delivery delivery) => items
