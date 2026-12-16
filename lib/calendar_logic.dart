@@ -81,8 +81,11 @@ String russianMonthName(DateTime date) => const [
 ][date.month - 1];
 
 DateTime googleToMoscow(String value, DateTime fallback) {
+  // Older CRM entries contain Moscow wall time without an offset.
+  // Parse those as wall time regardless of the host's timezone.
   final parsed = DateTime.tryParse(value);
   if (parsed == null) return fallback;
+  if (!parsed.isUtc) return parsed;
   // Возвращаем именно локальный DateTime со стендовым временем Москвы, а не
   // UTC-объект со сдвинутым часом. Так сравнение с выбранным в UI временем не
   // получает скрытую разницу часовых поясов.
@@ -234,7 +237,7 @@ String _resourceValue(String value) =>
     value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
 String moscowIso(DateTime value) =>
-    '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}T${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}:00';
+    '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}T${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}:00+03:00';
 
 /// Returns the booked line items, including old entries with only a summary.
 List<Map<String, String>> bookingLineItems(Map<String, dynamic>? event) {

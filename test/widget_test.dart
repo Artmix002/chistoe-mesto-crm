@@ -1212,7 +1212,7 @@ void main() {
       ),
       isTrue,
     );
-    expect(moscowIso(DateTime(2026, 8, 31, 9, 5)), '2026-08-31T09:05:00');
+    expect(moscowIso(DateTime(2026, 8, 31, 9, 5)), '2026-08-31T09:05:00+03:00');
   });
 
   test(
