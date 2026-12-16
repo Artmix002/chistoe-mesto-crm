@@ -593,6 +593,63 @@ extension _DashboardSettings on _DashboardState {
     return 'Установлена актуальная версия $installed';
   }
 
+  Future<void> _startUpdateFromNotice() async {
+    try {
+      await _updateApplication();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Обновление не выполнено: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _notifyAboutRelease(ReleaseInfo release) async {
+    if (!mounted || currentBuild <= 0 || release.build <= currentBuild) return;
+    final key = 'update-notified-${release.build}';
+    if (prefs.getBool(key) == true) return;
+    final id = 'crm-release-${release.build}';
+    if (!notifications.any((item) => item.id == id)) {
+      notifications.insert(
+        0,
+        CrmNotification(
+          id: id,
+          title: 'Новая версия CRM',
+          message:
+              'Доступна версия ${release.version}. Обновить можно в настройках или на панели обновления.',
+          level: CrmNotificationLevel.info,
+          createdAt: DateTime.now().toIso8601String(),
+        ),
+      );
+      if (notifications.length > 100)
+        notifications.removeRange(100, notifications.length);
+      await prefs.setString(
+        'crm_notifications',
+        jsonEncode(notifications.map((item) => item.toJson()).toList()),
+      );
+      if (mounted) setState(() {});
+    }
+    await prefs.setBool(key, true);
+    try {
+      await localNotifier.setup(
+        appName: 'Чистое место CRM',
+        shortcutPolicy: ShortcutPolicy.requireCreate,
+      );
+      await LocalNotification(
+        identifier: id,
+        title: 'Новая версия CRM',
+        body:
+            'Доступна версия ${release.version}. Откройте CRM для обновления.',
+      ).show();
+    } catch (error) {
+      CrmLogger.debug(
+        'Системное уведомление недоступно: $error',
+        name: 'crm.update',
+      );
+    }
+  }
+
   Future<void> _checkAppUpdate() async {
     if (!(Platform.isWindows || Platform.isMacOS) || _checkingUpdate) return;
     if (mounted)
@@ -602,12 +659,15 @@ extension _DashboardSettings on _DashboardState {
       });
     try {
       final release = await _updateService.check(_serverEndpoint);
-      if (mounted) setState(() => _availableUpdate = release);
+      if (mounted) {
+        setState(() => _availableUpdate = release);
+        await _notifyAboutRelease(release);
+      }
     } catch (e) {
       if (mounted)
         setState(() {
           _updateError = '$e';
-          _availableUpdate = null;
+          // Keep the last known release visible if a later check fails.
         });
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
@@ -727,7 +787,7 @@ extension _DashboardSettings on _DashboardState {
       final ready = File('${work.path}${Platform.pathSeparator}ready');
       for (
         var i = 0;
-        i < 120 && !await ready.exists() && !installerExited;
+        i < 600 && !await ready.exists() && !installerExited;
         i++
       ) {
         await Future<void>.delayed(const Duration(milliseconds: 500));

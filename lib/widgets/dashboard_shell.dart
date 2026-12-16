@@ -27,6 +27,7 @@ class DashboardShell extends StatelessWidget {
     this.onPageSelected,
     this.sidebarCollapsed = false,
     this.headerControl,
+    this.updateNotice,
     this.background = DashboardBackground.prism,
     required this.body,
     this.bodyHandlesScrolling = false,
@@ -46,6 +47,7 @@ class DashboardShell extends StatelessWidget {
   final bool bodyHandlesScrolling;
   final bool sidebarCollapsed;
   final Widget? headerControl;
+  final Widget? updateNotice;
   final DashboardBackground background;
 
   @override
@@ -55,6 +57,7 @@ class DashboardShell extends StatelessWidget {
       final scheme = Theme.of(context).colorScheme;
       final gutter = compact ? 16.0 : 28.0;
       final toolbarHeight = compact ? 56.0 : 64.0;
+      final noticeHeight = updateNotice == null ? 0.0 : 64.0;
       final showDashboardBackdrop =
           (selectedPage == 0 ||
               selectedPage == 2 ||
@@ -212,7 +215,9 @@ class DashboardShell extends StatelessWidget {
                                               ? Padding(
                                                   padding: EdgeInsets.fromLTRB(
                                                     gutter,
-                                                    toolbarHeight + 20,
+                                                    toolbarHeight +
+                                                        20 +
+                                                        noticeHeight,
                                                     gutter,
                                                     16 + bottomGutter,
                                                   ),
@@ -222,7 +227,9 @@ class DashboardShell extends StatelessWidget {
                                                   key: ValueKey(selectedPage),
                                                   padding: EdgeInsets.fromLTRB(
                                                     gutter,
-                                                    toolbarHeight + 22,
+                                                    toolbarHeight +
+                                                        22 +
+                                                        noticeHeight,
                                                     gutter,
                                                     26 + bottomGutter,
                                                   ),
@@ -244,6 +251,14 @@ class DashboardShell extends StatelessWidget {
                                           control: headerControl,
                                         ),
                                       ),
+                                      if (updateNotice != null)
+                                        Positioned(
+                                          top: toolbarHeight + 8,
+                                          left: gutter,
+                                          right: gutter,
+                                          height: 48,
+                                          child: updateNotice!,
+                                        ),
                                       if (syncing)
                                         Positioned(
                                           top: toolbarHeight - 2,

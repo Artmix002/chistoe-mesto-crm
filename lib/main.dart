@@ -1,3 +1,4 @@
+import 'package:local_notifier/local_notifier.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey, rootBundle;
 import 'updater/release_info.dart';
 import 'updater/update_service.dart';
@@ -65,6 +66,7 @@ import 'auth_service.dart';
 import 'widgets/offline_status_banner.dart';
 import 'widgets/messenger_connection_card.dart';
 import 'widgets/dashboard_shell.dart';
+import 'widgets/update_notice.dart';
 import 'widgets/dashboard_glass.dart';
 import 'widgets/dashboard_dialog.dart';
 import 'widgets/pin_change_dialog.dart';
@@ -142,7 +144,9 @@ part 'dashboard_orders.dart';
 part 'dashboard_avito_products.dart';
 part 'dashboard_product_inventory.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isMacOS || Platform.isWindows) await loadInstalledVersion();
   FlutterError.onError = (details) {
     CrmLogger.error(
       'Необработанная ошибка Flutter',
@@ -1141,14 +1145,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           darkMode: widget.darkMode,
           sidebarCollapsed: sidebarCollapsed,
           sidebar: _sidebar(),
-          title:
+          title: selected == 0 ? 'Дашборд' : pages[selected].title,
+          updateNotice:
               _availableUpdate != null &&
                   currentBuild > 0 &&
                   _availableUpdate!.build > currentBuild
-              ? '${selected == 0 ? 'Дашборд' : pages[selected].title} · Доступно обновление'
-              : selected == 0
-              ? 'Дашборд'
-              : pages[selected].title,
+              ? UpdateNotice(
+                  version: _availableUpdate!.version,
+                  busy: _updateProgress != null,
+                  onUpdate: _startUpdateFromNotice,
+                )
+              : null,
           now: now,
           syncing: pendingChangesSyncing,
           hasUnreadNotifications: notifications.any((item) => !item.read),

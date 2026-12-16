@@ -3,13 +3,29 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'release_info.dart';
 
-const currentBuild = int.fromEnvironment('CRM_BUILD_NUMBER', defaultValue: 0);
-const currentVersion = String.fromEnvironment(
-  'CRM_BUILD_VERSION',
-  defaultValue: '',
-);
+const _definedBuild = int.fromEnvironment('CRM_BUILD_NUMBER');
+const _definedVersion = String.fromEnvironment('CRM_BUILD_VERSION');
+int _installedBuild = _definedBuild;
+String _installedVersion = _definedVersion;
+
+int get currentBuild => _installedBuild;
+String get currentVersion => _installedVersion;
+
+/// Release builds supply defines. Locally built or older packages use native metadata.
+Future<void> loadInstalledVersion() async {
+  try {
+    final info = await PackageInfo.fromPlatform();
+    if (_installedBuild == 0)
+      _installedBuild = int.tryParse(info.buildNumber) ?? 0;
+    if (_installedVersion.isEmpty) _installedVersion = info.version;
+  } catch (_) {
+    // Update checks remain available when native metadata is unavailable.
+  }
+}
+
 const githubManifest =
     'https://github.com/Artmix002/chistoe-mesto-crm/releases/latest/download/crm-update.json';
 
