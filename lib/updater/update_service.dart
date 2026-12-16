@@ -76,6 +76,7 @@ class UpdateService {
     void Function(int, int?) progress,
   ) async {
     final dir = await getTemporaryDirectory();
+    await dir.create(recursive: true);
     final file = File(
       '${dir.path}${Platform.pathSeparator}crm-update-${DateTime.now().microsecondsSinceEpoch}.zip',
     );
