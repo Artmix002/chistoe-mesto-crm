@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: crm
           POSTGRES_PASSWORD: test-only
@@ -47,6 +47,10 @@ jobs:
           python-version: '3.11'
       - run: pip install -r backend/vps_api/requirements.txt
       - run: python -m unittest backend.vps_api.test_safety backend.vps_api.test_avito_inventory backend.vps_api.test_api_import backend.vps_api.test_verify_media_archive backend.vps_api.test_record_merge
+      - name: Подготовить PostgreSQL для проверки резервных копий
+        run: |
+          docker pull public.ecr.aws/docker/library/postgres:16-alpine
+          docker tag public.ecr.aws/docker/library/postgres:16-alpine postgres:16-alpine
       - name: Проверить резервное копирование и восстановление
         run: python -m unittest backend.vps_api.test_backup_integration
         env:
