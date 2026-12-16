@@ -35,7 +35,7 @@ name=$(docker run -d \
 
 ready=0
 for _ in $(seq 1 60); do
-  if docker exec "$name" pg_isready -U crm -d crm >/dev/null 2>&1; then
+  if docker exec "$name" pg_isready -h 127.0.0.1 -U crm -d crm >/dev/null 2>&1; then
     ready=1
     break
   fi
