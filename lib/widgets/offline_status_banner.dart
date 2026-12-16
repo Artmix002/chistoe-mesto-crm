@@ -19,7 +19,7 @@ class OfflineStatusBanner extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
-        'Google Sheets недоступна. Показаны последние сохранённые данные; локальные изменения останутся в очереди синхронизации.$updated',
+        'CRM-сервер недоступен. Показаны последние сохранённые данные; локальные изменения останутся в очереди синхронизации.$updated',
       ),
     );
   }

@@ -4,68 +4,57 @@ import 'models.dart';
 import 'schema.dart';
 import 'sync_queue.dart';
 
-class SheetsRepository {
-  SheetsRepository(
-    this.sheetId, [
-    this.client = const ApiClient(),
-    this.protectedEndpoint,
-    this.protectedToken = '',
-  ]);
-  final String sheetId;
-  final ApiClient client;
+class CrmRepository {
+  CrmRepository(this.client, this.protectedEndpoint, this.protectedToken);
 
-  /// When configured, reads go through the authenticated backend instead of
-  /// the legacy public gviz CSV endpoint.
+  final ApiClient client;
   final Uri? protectedEndpoint;
   final String protectedToken;
-  Future<List<List<String>>> readSheet(
-    String sheet, {
-    String? area,
+
+  Future<Map<String, List<List<String>>>> readFinancialHistory({
+    required String area,
     RequestCancellation? cancellation,
   }) async {
     final endpoint = protectedEndpoint;
-    if (endpoint != null &&
-        endpoint.scheme == 'https' &&
-        protectedToken.trim().isNotEmpty) {
-      final response = await client.post(
-        endpoint,
-        headers: {'content-type': 'application/json; charset=utf-8'},
-        body: jsonEncode({
-          'operation': 'readSheet',
-          'sheet': sheet,
-          if (area != null && area.isNotEmpty) 'area': area,
-          'sessionToken': protectedToken,
-          'syncToken': protectedToken,
-        }),
-        cancellation: cancellation,
-      );
-      if (response.statusCode != 200) {
-        throw Exception('Защищённое чтение Sheets HTTP ${response.statusCode}');
-      }
-      final decoded = jsonDecode(response.body);
-      final serverError = decoded is Map
-          ? decoded['error']?.toString().trim() ?? ''
-          : '';
-      if (serverError.isNotEmpty) {
-        throw StateError('Защищённое чтение Sheets: $serverError');
-      }
-      if (decoded is! Map || decoded['rows'] is! List) {
-        throw StateError('Некорректный ответ защищённого чтения Sheets');
-      }
-      return (decoded['rows'] as List)
-          .whereType<List>()
-          .map((row) => row.map((cell) => cell.toString()).toList())
-          .toList(growable: false);
+    if (endpoint == null ||
+        endpoint.scheme != 'https' ||
+        protectedToken.isEmpty) {
+      throw StateError('Для загрузки истории требуется вход на CRM-сервер.');
     }
-    final uri = Uri.parse(
-      'https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=${Uri.encodeComponent(sheet)}',
+    final response = await client.post(
+      endpoint,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+      body: jsonEncode({
+        'operation': 'readFinancialHistory',
+        'area': area,
+        'sessionToken': protectedToken,
+      }),
+      cancellation: cancellation,
     );
-    final response = await client.get(uri, cancellation: cancellation);
     if (response.statusCode != 200) {
-      throw Exception('Google Sheets HTTP ${response.statusCode}');
+      throw StateError('CRM-сервер: HTTP ${response.statusCode}');
     }
-    final text = utf8.decode(response.bodyBytes);
-    return parseCsv(text);
+    final data = jsonDecode(response.body);
+    if (data is! Map || data['history'] is! Map) {
+      throw StateError(
+        data is Map
+            ? (data['error']?.toString() ?? 'Некорректный архив')
+            : 'Некорректный архив',
+      );
+    }
+    final result = <String, List<List<String>>>{};
+    for (final entry in (data['history'] as Map).entries) {
+      if (entry.value is! List ||
+          !(entry.value as List).every(
+            (row) => row is List && row.every((cell) => cell is String),
+          )) {
+        throw StateError('Некорректные данные финансового архива.');
+      }
+      result[entry.key.toString()] = (entry.value as List)
+          .map((row) => (row as List).cast<String>().toList())
+          .toList();
+    }
+    return result;
   }
 
   /// Loads the protected CRM_* workspace snapshot. This is deliberately
@@ -145,8 +134,7 @@ class ChangesPushResult {
   final List<String> conflictScopes;
 }
 
-/// Отправляет изменения в защищённый backend. Google Sheets остаётся источником
-/// чтения; запись через публичный CSV намеренно не используется.
+/// Отправляет изменения в защищённый CRM-сервер.
 class ChangesSyncRepository {
   static const maxChangesPerRequest = 20;
 

@@ -16,6 +16,7 @@ class ClientResultsList extends StatelessWidget {
     required this.onOpen,
     required this.onDelete,
     required this.onPageChanged,
+    this.onResetFilters,
   });
 
   final List<Client> clients;
@@ -26,6 +27,7 @@ class ClientResultsList extends StatelessWidget {
   final ValueChanged<Client> onOpen;
   final Future<void> Function(Client) onDelete;
   final ValueChanged<int> onPageChanged;
+  final VoidCallback? onResetFilters;
 
   String _subtitle(Client client) {
     final contact = client.lastContact.isEmpty
@@ -39,29 +41,51 @@ class ClientResultsList extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: [
       if (totalCount == 0)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 42, horizontal: 24),
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.people_outline,
-                  size: 34,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  'Клиентов пока нет',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Добавьте первого клиента, чтобы вести историю обращений.',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
+        Card(
+          margin: EdgeInsets.zero,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
+          ),
+          child: SizedBox(
+            width: double.infinity,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
+              child: Column(
+                children: [
+                  Icon(
+                    onResetFilters == null
+                        ? Icons.people_outline
+                        : Icons.search_off_outlined,
+                    size: 24,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    onResetFilters == null
+                        ? 'Клиентов пока нет'
+                        : 'Нет клиентов по выбранным фильтрам',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  if (onResetFilters != null)
+                    TextButton(
+                      onPressed: onResetFilters,
+                      child: const Text('Сбросить фильтры'),
+                    )
+                  else ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Добавьте первого клиента, чтобы вести историю обращений.',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
@@ -70,7 +94,7 @@ class ClientResultsList extends StatelessWidget {
           child: ListTile(
             leading: CircleAvatar(
               child: Text(
-                client.name.isEmpty ? '?' : client.name[0].toUpperCase(),
+                client.name.characters.firstOrNull?.toUpperCase() ?? '·',
               ),
             ),
             title: Text(client.name),

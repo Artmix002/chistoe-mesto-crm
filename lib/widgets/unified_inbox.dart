@@ -31,31 +31,46 @@ class UnifiedInboxList extends StatelessWidget {
     required this.mainTextColor,
     required this.mutedTextColor,
     required this.cardBorderColor,
+    this.searchActive = false,
+    this.onClearSearch,
   });
 
   final List<UnifiedDialog> dialogs;
   final Color mainTextColor;
   final Color mutedTextColor;
   final Color cardBorderColor;
+  final bool searchActive;
+  final VoidCallback? onClearSearch;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     if (dialogs.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.forum_outlined,
+              searchActive ? Icons.search_off_outlined : Icons.forum_outlined,
               size: 28,
               color: mutedTextColor.withValues(alpha: .75),
             ),
             const SizedBox(height: 8),
             Text(
-              'Диалогов пока нет. Подключите канал или обновите данные.',
+              searchActive ? 'Диалоги не найдены' : 'Диалогов пока нет',
               style: TextStyle(color: mutedTextColor),
               textAlign: TextAlign.center,
             ),
+            if (searchActive && onClearSearch != null)
+              TextButton(
+                onPressed: onClearSearch,
+                child: const Text('Очистить поиск'),
+              )
+            else
+              Text(
+                'Подключите канал или обновите данные',
+                style: TextStyle(color: mutedTextColor),
+              ),
           ],
         ),
       );
@@ -67,12 +82,18 @@ class UnifiedInboxList extends StatelessWidget {
         final dialog = dialogs[index];
         return ListTile(
           dense: true,
-          leading: Stack(
-            alignment: Alignment.topRight,
-            children: [
-              CircleAvatar(radius: 17, child: Text(dialog.platform[0])),
-              const Icon(Icons.circle, size: 9, color: Color(0xFFF28C28)),
-            ],
+          minTileHeight: 56,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 8,
+            vertical: 4,
+          ),
+          leading: CircleAvatar(
+            radius: 16,
+            backgroundColor: scheme.onSurface.withValues(alpha: .08),
+            foregroundColor: mutedTextColor,
+            child: Text(
+              dialog.name.characters.firstOrNull?.toUpperCase() ?? '·',
+            ),
           ),
           title: Text(
             dialog.name,
@@ -104,10 +125,12 @@ class UnifiedInboxList extends StatelessWidget {
           ),
           onTap: dialog.onTap,
           onLongPress: dialog.onLongPress,
-          trailing: Text(
-            dialog.unread ? '●' : '',
-            style: TextStyle(color: mutedTextColor, fontSize: 10),
-          ),
+          trailing: dialog.unread
+              ? Semantics(
+                  label: 'Непрочитанное',
+                  child: Icon(Icons.circle, size: 8, color: scheme.primary),
+                )
+              : null,
         );
       },
     );

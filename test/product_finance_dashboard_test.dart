@@ -10,7 +10,8 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1280, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    final soldAt = DateTime(2026, 11, 17);
+    final now = DateTime.now();
+    final soldAt = DateTime(now.year, now.month, 0, 12);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -61,6 +62,10 @@ void main() {
     expect(find.text('Выручка товаров'), findsOneWidget);
     expect(find.text('Окупаемость поставок'), findsOneWidget);
     expect(find.text('Проданные товары'), findsOneWidget);
+    expect(find.text('Текущий месяц'), findsOneWidget);
+    expect(find.textContaining('0042'), findsNothing);
+    await tester.tap(find.text('Все время'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('0042'), findsWidgets);
   });
 }

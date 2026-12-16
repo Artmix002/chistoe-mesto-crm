@@ -1,6 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../auth_service.dart';
+import 'dashboard_background.dart';
+import 'dashboard_glass.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
@@ -12,12 +17,14 @@ class LoginScreen extends StatefulWidget {
     required this.onRetry,
     required this.onConfigureServer,
     this.initialUserId,
+    this.background = DashboardBackground.prism,
   });
 
   final List<CrmUser> users;
   final bool loading;
   final String? error;
   final String? initialUserId;
+  final DashboardBackground background;
   final Future<void> Function(String userId, String pin) onLogin;
   final VoidCallback onRetry;
   final VoidCallback onConfigureServer;
@@ -27,530 +34,528 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _pin = TextEditingController();
+  final _keyboardFocus = FocusNode(debugLabel: 'CRM PIN');
   String? _selectedUserId;
+  String _pin = '';
   bool _submitting = false;
+  bool? _showKeypad;
 
   @override
   void initState() {
     super.initState();
     _selectedUserId = widget.initialUserId;
+    _ensureSelection();
+  }
+
+  List<CrmUser> get _orderedUsers {
+    const order = ['Дмитрий', 'Артём', 'Егор'];
+    int rank(CrmUser user) {
+      final index = order.indexOf(user.name);
+      return index < 0 ? order.length : index;
+    }
+
+    return [...widget.users]..sort((a, b) {
+      final comparison = rank(a).compareTo(rank(b));
+      return comparison != 0 ? comparison : a.name.compareTo(b.name);
+    });
+  }
+
+  void _ensureSelection() {
+    if (widget.users.any((user) => user.id == _selectedUserId)) return;
+    _selectedUserId = widget.users.isEmpty ? null : widget.users.first.id;
   }
 
   @override
   void didUpdateWidget(covariant LoginScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final exists = widget.users.any((user) => user.id == _selectedUserId);
-    if (!exists) {
-      _selectedUserId =
-          widget.users
-              .where((user) => user.id == widget.initialUserId)
-              .firstOrNull
-              ?.id ??
-          (widget.users.isEmpty ? null : widget.users.first.id);
-    }
+    final previous = _selectedUserId;
+    _ensureSelection();
+    if (previous != _selectedUserId) _pin = '';
   }
 
-  CrmUser? get _selectedUser =>
-      widget.users.where((user) => user.id == _selectedUserId).firstOrNull;
+  void _digit(String digit) {
+    if (widget.loading ||
+        _submitting ||
+        _selectedUserId == null ||
+        _pin.length == 4) {
+      return;
+    }
+    setState(() => _pin += digit);
+    if (_pin.length == 4) _submit();
+  }
+
+  void _erase() {
+    if (_submitting || _pin.isEmpty) return;
+    setState(() => _pin = _pin.substring(0, _pin.length - 1));
+  }
+
+  void _select(String id) {
+    if (!_submitting && id != _selectedUserId) {
+      setState(() {
+        _selectedUserId = id;
+        _pin = '';
+      });
+    }
+    _keyboardFocus.requestFocus();
+  }
 
   Future<void> _submit() async {
     final id = _selectedUserId;
-    if (id == null || _submitting || _pin.text.length != 4) return;
+    if (id == null || _submitting || _pin.length != 4) return;
     setState(() => _submitting = true);
     try {
-      await widget.onLogin(id, _pin.text);
-      _pin.clear();
+      await widget.onLogin(id, _pin);
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() {
+          _pin = '';
+          _submitting = false;
+        });
+        _keyboardFocus.requestFocus();
+      }
     }
   }
 
-  void _appendDigit(String digit) {
-    if (_submitting || _pin.text.length >= 4) return;
-    setState(() => _pin.text += digit);
-  }
-
-  void _eraseDigit() {
-    if (_submitting || _pin.text.isEmpty) return;
-    setState(() => _pin.text = _pin.text.substring(0, _pin.text.length - 1));
-  }
-
-  void _selectUser(String id) {
-    if (_submitting) return;
-    setState(() {
-      _selectedUserId = id;
-      _pin.clear();
-    });
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent || widget.loading || _selectedUserId == null) {
+      return KeyEventResult.ignored;
+    }
+    final character = event.character;
+    if (character != null && RegExp(r'^[0-9]$').hasMatch(character)) {
+      _digit(character);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.backspace) {
+      _erase();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      if (_pin.length == 4) _submit();
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
   void dispose() {
-    _pin.dispose();
+    _keyboardFocus.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final canvas = dark ? const Color(0xFF101216) : const Color(0xFFF6F7F9);
-    final surface = dark ? const Color(0xFF1C1F25) : Colors.white;
-    final main = dark ? Colors.white : const Color(0xFF191B20);
-    final muted = dark ? const Color(0xFFADB5C0) : const Color(0xFF69717D);
-    final border = dark ? const Color(0xFF343944) : const Color(0xFFE0E4E8);
-    const accent = Color(0xFFF28C28);
-
+    final ink = dark ? const Color(0xFFF5F3F0) : const Color(0xFF20232D);
+    final muted = dark ? const Color(0xFFBDC5D1) : const Color(0xFF555F70);
+    final accent = dark ? const Color(0xFFFFB77E) : const Color(0xFFAD5318);
+    final surface = dark ? const Color(0xFF202633) : const Color(0xFFF4F4F7);
+    final rim = dark ? const Color(0xFF657083) : const Color(0xFFCDD3DF);
     return Scaffold(
-      backgroundColor: canvas,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxWidth < 600;
-            return Center(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.all(compact ? 20 : 36),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 470),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _BrandHeader(main: main, muted: muted, compact: compact),
-                      SizedBox(height: compact ? 26 : 34),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: surface,
-                          border: Border.all(color: border),
-                          borderRadius: BorderRadius.circular(8),
-                          boxShadow: dark
-                              ? null
-                              : const [
-                                  BoxShadow(
-                                    color: Color(0x120B1320),
-                                    blurRadius: 24,
-                                    offset: Offset(0, 10),
-                                  ),
-                                ],
-                        ),
-                        child: Padding(
-                          padding: EdgeInsets.all(compact ? 20 : 28),
-                          child: widget.loading
-                              ? _LoadingState(main: main, muted: muted)
-                              : widget.users.isEmpty
-                              ? _UnavailableState(
-                                  error: widget.error,
-                                  main: main,
-                                  muted: muted,
-                                  onRetry: widget.onRetry,
-                                  onConfigureServer: widget.onConfigureServer,
-                                )
-                              : _LoginForm(
-                                  users: widget.users,
-                                  selectedUser: _selectedUser,
-                                  pinLength: _pin.text.length,
-                                  submitting: _submitting,
-                                  error: widget.error,
-                                  main: main,
-                                  muted: muted,
-                                  border: border,
-                                  accent: accent,
-                                  onSelectUser: _selectUser,
-                                  onDigit: _appendDigit,
-                                  onErase: _eraseDigit,
-                                  onSubmit: _submit,
-                                ),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          DashboardAmbientBackdrop(background: widget.background),
+          const _LoginFlowLight(),
+          SafeArea(
+            child: Focus(
+              focusNode: _keyboardFocus,
+              autofocus: true,
+              onKeyEvent: _onKey,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 600;
+                  return SingleChildScrollView(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: compact ? 24 : 40,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: math.max(
+                          0,
+                          constraints.maxHeight - (compact ? 48 : 80),
                         ),
                       ),
-                      const SizedBox(height: 18),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 450),
+                          child: _LoginEntrance(
+                            child: DashboardGlass(
+                              surface: surface,
+                              border: rim,
+                              cornerRadius: 30,
+                              padding: EdgeInsets.all(compact ? 22 : 32),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(17),
+                                        child: Image.asset(
+                                          'assets/logo.png',
+                                          width: 58,
+                                          height: 58,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 14),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              'Чистое место',
+                                              style: TextStyle(
+                                                color: ink,
+                                                fontSize: 24,
+                                                fontWeight: FontWeight.w800,
+                                                letterSpacing: -.7,
+                                              ),
+                                            ),
+                                            Text(
+                                              'Рабочее пространство CRM',
+                                              style: TextStyle(
+                                                color: muted,
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 27),
+                                  if (widget.loading) ...[
+                                    const Center(
+                                      child: CircularProgressIndicator(),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'Проверяем доступ…',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(color: muted),
+                                    ),
+                                  ] else if (widget.users.isEmpty) ...[
+                                    Text(
+                                      'Нет связи с CRM-сервером',
+                                      style: TextStyle(
+                                        color: ink,
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      widget.error ??
+                                          'Не удалось загрузить профили.',
+                                      style: TextStyle(color: muted),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    FilledButton(
+                                      onPressed: widget.onRetry,
+                                      child: const Text(
+                                        'Повторить подключение',
+                                      ),
+                                    ),
+                                    TextButton(
+                                      onPressed: widget.onConfigureServer,
+                                      child: const Text(
+                                        'Изменить адрес сервера',
+                                      ),
+                                    ),
+                                  ] else ...[
+                                    Text(
+                                      'Вход в CRM',
+                                      style: TextStyle(
+                                        color: ink,
+                                        fontSize: 28,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: -.9,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 5),
+                                    Text(
+                                      'Выберите профиль и введите 4 цифры PIN.',
+                                      style: TextStyle(
+                                        color: muted,
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 20),
+                                    Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        for (final user in _orderedUsers)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              bottom: 8,
+                                            ),
+                                            child: _ProfileTile(
+                                              user: user,
+                                              selected:
+                                                  user.id == _selectedUserId,
+                                              ink: ink,
+                                              muted: muted,
+                                              accent: accent,
+                                              rim: rim,
+                                              onTap: () => _select(user.id),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Semantics(
+                                      label:
+                                          'Введено цифр PIN: ${_pin.length} из 4',
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: List.generate(4, (index) {
+                                          final filled = index < _pin.length;
+                                          return AnimatedContainer(
+                                            duration:
+                                                dashboardReduceMotion(context)
+                                                ? Duration.zero
+                                                : const Duration(
+                                                    milliseconds: 220,
+                                                  ),
+                                            curve: Curves.easeOutBack,
+                                            width: 38,
+                                            height: 38,
+                                            margin: const EdgeInsets.symmetric(
+                                              horizontal: 5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(13),
+                                              color: filled
+                                                  ? accent.withValues(
+                                                      alpha: .23,
+                                                    )
+                                                  : ink.withValues(alpha: .045),
+                                              border: Border.all(
+                                                color: filled
+                                                    ? accent
+                                                    : rim.withValues(
+                                                        alpha: .75,
+                                                      ),
+                                              ),
+                                            ),
+                                            child: AnimatedScale(
+                                              duration:
+                                                  dashboardReduceMotion(context)
+                                                  ? Duration.zero
+                                                  : const Duration(
+                                                      milliseconds: 220,
+                                                    ),
+                                              scale: filled ? 1 : .1,
+                                              child: Center(
+                                                child: Container(
+                                                  width: 10,
+                                                  height: 10,
+                                                  decoration: BoxDecoration(
+                                                    color: accent,
+                                                    shape: BoxShape.circle,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          );
+                                        }),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 9),
+                                    Text(
+                                      _submitting
+                                          ? 'Проверяем PIN…'
+                                          : 'Введите PIN с клавиатуры',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: muted,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                    if (widget.error != null) ...[
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        widget.error!,
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: Color(0xFFE77980),
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                    if (_submitting) ...[
+                                      const SizedBox(height: 12),
+                                      const Center(
+                                        child: SizedBox.square(
+                                          dimension: 22,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    TextButton.icon(
+                                      onPressed: () {
+                                        setState(
+                                          () => _showKeypad =
+                                              !(_showKeypad ?? compact),
+                                        );
+                                        _keyboardFocus.requestFocus();
+                                      },
+                                      icon: const Icon(
+                                        Icons.dialpad_rounded,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        (_showKeypad ?? compact)
+                                            ? 'Скрыть цифровую панель'
+                                            : 'Цифровая панель',
+                                      ),
+                                    ),
+                                    if (_showKeypad ?? compact)
+                                      _Keypad(
+                                        ink: ink,
+                                        rim: rim,
+                                        disabled: _submitting,
+                                        onDigit: (digit) {
+                                          _digit(digit);
+                                          _keyboardFocus.requestFocus();
+                                        },
+                                        onErase: () {
+                                          _erase();
+                                          _keyboardFocus.requestFocus();
+                                        },
+                                      ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileTile extends StatelessWidget {
+  const _ProfileTile({
+    required this.user,
+    required this.selected,
+    required this.ink,
+    required this.muted,
+    required this.accent,
+    required this.rim,
+    required this.onTap,
+  });
+  final CrmUser user;
+  final bool selected;
+  final Color ink, muted, accent, rim;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final words = user.name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((word) => word.isNotEmpty);
+    final initials = words.take(2).map((word) => word[0].toUpperCase()).join();
+    return Semantics(
+      selected: selected,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(18),
+          child: AnimatedContainer(
+            duration: dashboardReduceMotion(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              color: selected
+                  ? accent.withValues(alpha: .12)
+                  : ink.withValues(alpha: .035),
+              border: Border.all(
+                color: selected
+                    ? accent.withValues(alpha: .8)
+                    : rim.withValues(alpha: .55),
+              ),
+            ),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 21,
+                  backgroundColor: selected
+                      ? accent.withValues(alpha: .24)
+                      : rim.withValues(alpha: .35),
+                  foregroundColor: selected ? accent : ink,
+                  child: Text(
+                    initials,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        'Доступ защищён персональным PIN и сессией CRM',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: muted, fontSize: 12),
+                        user.name,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: ink,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
                       ),
                     ],
                   ),
                 ),
-              ),
-            );
-          },
+                AnimatedOpacity(
+                  duration: const Duration(milliseconds: 180),
+                  opacity: selected ? 1 : 0,
+                  child: Icon(
+                    Icons.check_circle_rounded,
+                    color: accent,
+                    size: 21,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-class _BrandHeader extends StatelessWidget {
-  const _BrandHeader({
-    required this.main,
-    required this.muted,
-    required this.compact,
-  });
-
-  final Color main;
-  final Color muted;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Image.asset(
-        'assets/logo.png',
-        width: compact ? 82 : 92,
-        height: compact ? 82 : 92,
-      ),
-      const SizedBox(height: 16),
-      Text(
-        'Чистое место CRM',
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: main,
-          fontSize: compact ? 27 : 32,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-      const SizedBox(height: 4),
-      Text(
-        'CRM детейлинг-центра',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: muted, fontSize: 14),
-      ),
-    ],
-  );
-}
-
-class _LoadingState extends StatelessWidget {
-  const _LoadingState({required this.main, required this.muted});
-
-  final Color main;
-  final Color muted;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 34),
-    child: Column(
-      children: [
-        const SizedBox.square(
-          dimension: 28,
-          child: CircularProgressIndicator(strokeWidth: 3),
-        ),
-        const SizedBox(height: 18),
-        Text(
-          'Проверяем доступ',
-          style: TextStyle(color: main, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 6),
-        Text('Загружаем доступные профили CRM', style: TextStyle(color: muted)),
-      ],
-    ),
-  );
-}
-
-class _UnavailableState extends StatelessWidget {
-  const _UnavailableState({
-    required this.error,
-    required this.main,
-    required this.muted,
-    required this.onRetry,
-    required this.onConfigureServer,
-  });
-
-  final String? error;
-  final Color main;
-  final Color muted;
-  final VoidCallback onRetry;
-  final VoidCallback onConfigureServer;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Icon(Icons.cloud_off_outlined, size: 34, color: muted),
-      const SizedBox(height: 14),
-      Text(
-        'Нет связи с CRM-сервером',
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: main,
-          fontWeight: FontWeight.w700,
-          fontSize: 18,
-        ),
-      ),
-      const SizedBox(height: 8),
-      Text(
-        error ?? 'Не удалось получить список пользователей.',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: muted),
-      ),
-      const SizedBox(height: 22),
-      FilledButton.icon(
-        onPressed: onRetry,
-        icon: const Icon(Icons.refresh),
-        label: const Text('Повторить подключение'),
-      ),
-      const SizedBox(height: 8),
-      TextButton(
-        onPressed: onConfigureServer,
-        child: const Text('Изменить адрес CRM-сервера'),
-      ),
-    ],
-  );
-}
-
-class _LoginForm extends StatelessWidget {
-  const _LoginForm({
-    required this.users,
-    required this.selectedUser,
-    required this.pinLength,
-    required this.submitting,
-    required this.error,
-    required this.main,
-    required this.muted,
-    required this.border,
-    required this.accent,
-    required this.onSelectUser,
-    required this.onDigit,
-    required this.onErase,
-    required this.onSubmit,
-  });
-
-  final List<CrmUser> users;
-  final CrmUser? selectedUser;
-  final int pinLength;
-  final bool submitting;
-  final String? error;
-  final Color main;
-  final Color muted;
-  final Color border;
-  final Color accent;
-  final ValueChanged<String> onSelectUser;
-  final ValueChanged<String> onDigit;
-  final VoidCallback onErase;
-  final VoidCallback onSubmit;
-
-  String _initials(String name) {
-    final words = name
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((word) => word.isNotEmpty);
-    return words.take(2).map((word) => word[0].toUpperCase()).join();
-  }
-
-  Widget _profileButton(CrmUser user) {
-    final selected = user.id == selectedUser?.id;
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: '${user.name}, ${user.role}',
-      child: InkWell(
-        onTap: submitting ? null : () => onSelectUser(user.id),
-        borderRadius: BorderRadius.circular(8),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            color: selected
-                ? accent.withValues(alpha: .12)
-                : Colors.transparent,
-            border: Border.all(
-              color: selected ? accent : border,
-              width: selected ? 1.5 : 1,
-            ),
-          ),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 19,
-                backgroundColor: selected ? accent : border,
-                foregroundColor: selected ? Colors.white : main,
-                child: Text(_initials(user.name)),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      user.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: main,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      user.role,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: muted, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-              if (selected) Icon(Icons.check_circle, color: accent, size: 20),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Text(
-        'Вход в аккаунт',
-        style: TextStyle(
-          color: main,
-          fontSize: 20,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-      const SizedBox(height: 5),
-      Text(
-        'Выберите профиль, затем введите личный PIN.',
-        style: TextStyle(color: muted),
-      ),
-      const SizedBox(height: 22),
-      Text(
-        'Профиль',
-        style: TextStyle(
-          color: muted,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-      const SizedBox(height: 8),
-      LayoutBuilder(
-        builder: (context, constraints) {
-          final compact = constraints.maxWidth < 600;
-          if (compact) {
-            return SizedBox(
-              height: 64,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: users.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (_, index) =>
-                    SizedBox(width: 168, child: _profileButton(users[index])),
-              ),
-            );
-          }
-          return Column(
-            children: users
-                .map(
-                  (user) => Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _profileButton(user),
-                  ),
-                )
-                .toList(),
-          );
-        },
-      ),
-      const SizedBox(height: 16),
-      Text(
-        'PIN-код',
-        style: TextStyle(
-          color: muted,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-      const SizedBox(height: 10),
-      Semantics(
-        label: 'Введено цифр PIN: $pinLength из 4',
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: List.generate(
-            4,
-            (index) => AnimatedContainer(
-              duration: const Duration(milliseconds: 140),
-              margin: const EdgeInsets.symmetric(horizontal: 7),
-              width: 13,
-              height: 13,
-              decoration: BoxDecoration(
-                color: index < pinLength ? accent : Colors.transparent,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: index < pinLength ? accent : border,
-                  width: 1.5,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-      if (error != null) ...[
-        const SizedBox(height: 14),
-        Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: const Color(0xFFE06C75).withValues(alpha: .12),
-            border: Border.all(
-              color: const Color(0xFFE06C75).withValues(alpha: .5),
-            ),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            children: [
-              const Icon(
-                Icons.info_outline,
-                color: Color(0xFFE06C75),
-                size: 18,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  error!,
-                  style: TextStyle(color: main, fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-      const SizedBox(height: 18),
-      _PinPad(disabled: submitting, onDigit: onDigit, onErase: onErase),
-      const SizedBox(height: 16),
-      SizedBox(
-        height: 48,
-        child: FilledButton.icon(
-          onPressed: pinLength == 4 && !submitting ? onSubmit : null,
-          style: FilledButton.styleFrom(
-            backgroundColor: accent,
-            foregroundColor: Colors.white,
-          ),
-          icon: submitting
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Icon(Icons.lock_open_outlined),
-          label: Text(submitting ? 'Проверяем PIN…' : 'Войти в CRM'),
-        ),
-      ),
-    ],
-  );
-}
-
-class _PinPad extends StatelessWidget {
-  const _PinPad({
+class _Keypad extends StatelessWidget {
+  const _Keypad({
+    required this.ink,
+    required this.rim,
     required this.disabled,
     required this.onDigit,
     required this.onErase,
   });
-
+  final Color ink, rim;
   final bool disabled;
   final ValueChanged<String> onDigit;
   final VoidCallback onErase;
-
   @override
   Widget build(BuildContext context) {
     const keys = [
@@ -573,57 +578,149 @@ class _PinPad extends StatelessWidget {
       physics: const NeverScrollableScrollPhysics(),
       mainAxisSpacing: 7,
       crossAxisSpacing: 7,
-      childAspectRatio: 1.85,
-      children: keys.map((key) {
-        if (key.isEmpty) return const SizedBox.shrink();
-        return _PinKey(
-          label: key == 'erase' ? null : key,
-          icon: key == 'erase' ? Icons.backspace_outlined : null,
-          onTap: disabled
-              ? null
-              : key == 'erase'
-              ? onErase
-              : () => onDigit(key),
-        );
-      }).toList(),
+      childAspectRatio: 2.8,
+      children: [
+        for (final key in keys)
+          if (key.isEmpty)
+            const SizedBox.shrink()
+          else
+            Material(
+              color: ink.withValues(alpha: .055),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: rim.withValues(alpha: .45)),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: disabled
+                    ? null
+                    : key == 'erase'
+                    ? onErase
+                    : () => onDigit(key),
+                child: Center(
+                  child: key == 'erase'
+                      ? Icon(Icons.backspace_outlined, color: ink, size: 20)
+                      : Text(
+                          key,
+                          style: TextStyle(
+                            color: ink,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                ),
+              ),
+            ),
+      ],
     );
   }
 }
 
-class _PinKey extends StatelessWidget {
-  const _PinKey({this.label, this.icon, required this.onTap});
+class _LoginEntrance extends StatelessWidget {
+  const _LoginEntrance({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => dashboardReduceMotion(context)
+      ? child
+      : TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 700),
+          curve: Curves.easeOutCubic,
+          child: child,
+          builder: (context, value, child) => Opacity(
+            opacity: value,
+            child: Transform.translate(
+              offset: Offset(0, 16 * (1 - value)),
+              child: child,
+            ),
+          ),
+        );
+}
 
-  final String? label;
-  final IconData? icon;
-  final VoidCallback? onTap;
+class _LoginFlowLight extends StatefulWidget {
+  const _LoginFlowLight();
+  @override
+  State<_LoginFlowLight> createState() => _LoginFlowLightState();
+}
+
+class _LoginFlowLightState extends State<_LoginFlowLight>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _flow = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 14),
+  );
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (dashboardReduceMotion(context)) {
+      _flow.stop();
+    } else if (!_flow.isAnimating) {
+      _flow.repeat();
+    }
+  }
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    label: label == null ? 'Удалить последнюю цифру' : 'Цифра $label',
-    child: Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Center(
-          child: label != null
-              ? Text(
-                  label!,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                )
-              : Icon(icon),
+  void dispose() {
+    _flow.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: RepaintBoundary(
+      child: CustomPaint(
+        painter: _FlowPainter(
+          _flow,
+          Theme.of(context).brightness == Brightness.dark,
         ),
+        child: const SizedBox.expand(),
       ),
     ),
   );
 }
 
-extension _FirstOrNull<T> on Iterable<T> {
-  T? get firstOrNull {
-    final iterator = this.iterator;
-    return iterator.moveNext() ? iterator.current : null;
+class _FlowPainter extends CustomPainter {
+  _FlowPainter(this.flow, this.dark) : super(repaint: flow);
+  final Animation<double> flow;
+  final bool dark;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final phase = flow.value * math.pi * 2;
+    final radius = size.shortestSide * .46;
+    if (radius <= 0) return;
+    for (final entry in [
+      (
+        Offset(
+          size.width * (.22 + .08 * math.sin(phase)),
+          size.height * (.32 + .1 * math.cos(phase)),
+        ),
+        const Color(0xFF679CEB),
+      ),
+      (
+        Offset(
+          size.width * (.75 + .08 * math.cos(phase)),
+          size.height * (.65 + .1 * math.sin(phase)),
+        ),
+        const Color(0xFF58BAAB),
+      ),
+      (
+        Offset(size.width * (.72 + .08 * math.sin(phase)), size.height * .18),
+        const Color(0xFFCE8B76),
+      ),
+    ]) {
+      final color = entry.$2.withValues(alpha: dark ? .15 : .10);
+      canvas.drawCircle(
+        entry.$1,
+        radius,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [color, color.withValues(alpha: 0)],
+          ).createShader(Rect.fromCircle(center: entry.$1, radius: radius)),
+      );
+    }
   }
+
+  @override
+  bool shouldRepaint(covariant _FlowPainter oldDelegate) =>
+      oldDelegate.dark != dark || oldDelegate.flow != flow;
 }

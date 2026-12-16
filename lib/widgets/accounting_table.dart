@@ -41,9 +41,9 @@ class AccountingTable extends StatelessWidget {
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: scheme.outlineVariant),
+        color: scheme.onSurface.withValues(alpha: .035),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: scheme.onSurface.withValues(alpha: .12)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

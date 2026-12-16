@@ -1,0 +1,22 @@
+{$CRM_DOMAIN} {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+
+	handle_path /media/* {
+		root * /srv/media
+		file_server
+	}
+
+	handle_path /updates/* {
+		root * /srv/updates
+		file_server
+	}
+
+	reverse_proxy api:8080
+}

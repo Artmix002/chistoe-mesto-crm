@@ -1,16 +1,27 @@
+import 'glass_popup.dart';
+import 'dashboard_dialog.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../cached_photo.dart';
 import '../models.dart';
+import '../product_sale_logic.dart';
 import '../avito_catalog.dart';
 import 'product_finance_dashboard.dart';
+import 'product_sales_view.dart';
+import 'product_avito_expenses_card.dart';
+import 'product_workflow_summary.dart';
+import 'product_sync_badge.dart';
+import '../product_issues.dart';
+import '../product_cost_allocation.dart';
+import 'product_attention_dialog.dart';
+import 'product_operations_dialog.dart';
+import 'product_cost_dialog.dart';
 
 class ProductReconciliation {
   const ProductReconciliation({
@@ -42,6 +53,7 @@ class ProductsPage extends StatelessWidget {
     this.onAvitoSettings,
     this.onAvitoCatalog,
     this.onAvitoStats,
+    this.onAvitoInventory,
     this.onAvitoPrices,
     this.onOrders,
     this.activeOrdersCount = 0,
@@ -50,8 +62,11 @@ class ProductsPage extends StatelessWidget {
     this.onImportAvito,
     this.onBulkUpdate,
     this.onReconcile,
+    this.onUndoOperation,
+    this.onAllocateCost,
     this.onSale,
     this.onSalePriceChanged,
+    this.onEditSale,
     required this.onStartProduct,
     this.onImportFromAvito,
     required this.onSaveProduct,
@@ -66,7 +81,16 @@ class ProductsPage extends StatelessWidget {
     this.catalogLoaded = false,
   });
 
+  final Future<void> Function(Map<String, dynamic>)? onUndoOperation;
+  final Future<void> Function(
+    String,
+    double,
+    ProductCostMethod,
+    Map<String, double>,
+  )?
+  onAllocateCost;
   final List<Product> items;
+  final Future<void> Function(ProductSale)? onEditSale;
   final List<Delivery> deliveries;
   final String selectedDeliveryId;
   final Product? draft;
@@ -82,6 +106,7 @@ class ProductsPage extends StatelessWidget {
   final Future<void> Function()? onAvitoCatalog;
   final Future<void> Function()? onAvitoStats;
   final Future<void> Function()? onAvitoPrices;
+  final Future<void> Function()? onAvitoInventory;
   final Future<void> Function()? onOrders;
   final int activeOrdersCount;
   final Future<void> Function()? onExportExcel;
@@ -178,9 +203,13 @@ class ProductsPage extends StatelessWidget {
   }
 
   double _percent(Delivery delivery) {
-    final revenue = items
-        .where((p) => p.deliveryId == delivery.id && p.sold)
-        .fold<double>(0, (sum, p) => sum + p.salePrice * p.quantity);
+    final records = productSales(
+      items,
+    ).where((s) => s.deliveryId == delivery.id);
+    final revenue = records.fold(
+      0.0,
+      (sum, s) => sum + s.revenue - s.expenseTotal,
+    );
     if (delivery.totalCost <= 0) return revenue > 0 ? 100 : 0;
     return revenue / delivery.totalCost * 100;
   }
@@ -194,15 +223,6 @@ class ProductsPage extends StatelessWidget {
       (d) => d?.id == selectedDeliveryId,
       orElse: () => null,
     );
-    final visible =
-        items
-            .where(
-              (p) =>
-                  selectedDeliveryId.isEmpty ||
-                  p.deliveryId == selectedDeliveryId,
-            )
-            .toList()
-          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     final totalAmount = items.fold<double>(
       0,
       (sum, product) => sum + product.amount,
@@ -211,342 +231,451 @@ class ProductsPage extends StatelessWidget {
     final inStock = items
         .where((product) => product.status == 'in_stock')
         .length;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          margin: const EdgeInsets.only(bottom: 14),
-          padding: const EdgeInsets.fromLTRB(20, 16, 16, 16),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFF0F172A), Color(0xFF1E3A8A), Color(0xFF4338CA)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x221E3A8A),
-                blurRadius: 18,
-                offset: Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Wrap(
-            spacing: 22,
-            runSpacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
+    return CustomScrollView(
+      key: const PageStorageKey('products-workspace-scroll'),
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Товары',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.4,
-                    ),
+              Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.fromLTRB(20, 16, 16, 16),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [
+                      Color(0xFF0F172A),
+                      Color(0xFF1E3A8A),
+                      Color(0xFF4338CA),
+                    ],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
                   ),
-                  Text(
-                    '${items.length} позиций · ${_fmtMoney(totalAmount)} ₽',
-                    style: const TextStyle(
-                      color: Color(0xFFC7D2FE),
-                      fontSize: 12,
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x221E3A8A),
+                      blurRadius: 18,
+                      offset: Offset(0, 8),
                     ),
-                  ),
-                ],
-              ),
-              _headerStat('В наличии', '$inStock', Icons.inventory_2_outlined),
-              _headerStat('Продано', '$soldCount', Icons.check_circle_outline),
-              _headerStat(
-                'Поставок',
-                '${deliveries.length}',
-                Icons.local_shipping_outlined,
-              ),
-              if (canEdit)
-                Wrap(
-                  spacing: 8,
+                  ],
+                ),
+                child: Wrap(
+                  spacing: 22,
+                  runSpacing: 12,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    FilledButton.icon(
-                      onPressed: onStartProduct,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: const Color(0xFF1E3A8A),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 14,
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Товары',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.4,
+                          ),
                         ),
-                      ),
-                      icon: const Icon(Icons.add),
-                      label: const Text('Товар'),
+                        Text(
+                          '${items.length} позиций · ${_fmtMoney(totalAmount)} ₽',
+                          style: const TextStyle(
+                            color: Color(0xFFC7D2FE),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ),
-                    if (onImportFromAvito != null)
-                      FilledButton.tonalIcon(
-                        onPressed: () => unawaited(onImportFromAvito!()),
-                        icon: const Icon(Icons.cloud_download_outlined),
-                        label: const Text('С Авито'),
+                    _headerStat(
+                      'В наличии',
+                      '$inStock',
+                      Icons.inventory_2_outlined,
+                    ),
+                    _headerStat(
+                      'Продано',
+                      '$soldCount',
+                      Icons.check_circle_outline,
+                    ),
+                    _headerStat(
+                      'Поставок',
+                      '${deliveries.length}',
+                      Icons.local_shipping_outlined,
+                    ),
+                    if (canEdit)
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: onStartProduct,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: const Color(0xFF1E3A8A),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 14,
+                              ),
+                            ),
+                            icon: const Icon(Icons.add),
+                            label: const Text('Товар'),
+                          ),
+                          if (onImportFromAvito != null)
+                            FilledButton.tonalIcon(
+                              onPressed: () => unawaited(onImportFromAvito!()),
+                              icon: const Icon(Icons.cloud_download_outlined),
+                              label: const Text('С Авито'),
+                            ),
+                        ],
                       ),
                   ],
                 ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(left: 2, bottom: 6),
-          child: Row(
-            children: [
-              const Text(
-                'Поставки',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
               ),
-              const SizedBox(width: 8),
-              Text(
-                'нажмите на поставку для деталей',
-                style: TextStyle(fontSize: 11, color: muted),
-              ),
-            ],
-          ),
-        ),
-        SizedBox(
-          height: 82,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            children: [
-              _DeliveryBubble(
-                label: 'Все',
-                percent: null,
-                selected: selectedDeliveryId.isEmpty,
-                onTap: () => onSelectDelivery(''),
-              ),
-              for (final d in deliveries)
-                _DeliveryBubble(
-                  label: '#${d.number} ${d.name}',
-                  percent: _percent(d),
-                  selected: selectedDeliveryId == d.id,
-                  onTap: () => _showDeliveryDetails(
-                    context,
-                    d,
-                    items,
-                    onSelectDelivery,
-                    onEditDelivery,
-                    onDeleteDelivery,
-                    onSalePriceChanged,
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (onOrders != null)
-              Badge(
-                isLabelVisible: activeOrdersCount > 0,
-                label: Text('$activeOrdersCount'),
-                child: FilledButton.tonalIcon(
-                  onPressed: onOrders,
-                  icon: const Icon(Icons.receipt_long_outlined, size: 18),
-                  label: const Text('Заказы'),
+              Padding(
+                padding: const EdgeInsets.only(left: 2, bottom: 6),
+                child: Row(
+                  children: [
+                    const Text(
+                      'Поставки',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'нажмите на поставку для деталей',
+                      style: TextStyle(fontSize: 11, color: muted),
+                    ),
+                  ],
                 ),
               ),
-            if (onRefreshFromServer != null)
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final messenger = ScaffoldMessenger.of(context);
-                  try {
-                    final count = await onRefreshFromServer!();
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text('Обновлено с сервера: $count товаров'),
+              SizedBox(
+                height: 82,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    _DeliveryBubble(
+                      label: 'Все',
+                      percent: null,
+                      selected: selectedDeliveryId.isEmpty,
+                      onTap: () => onSelectDelivery(''),
+                    ),
+                    for (final d in deliveries)
+                      _DeliveryBubble(
+                        label: '#${d.number} ${d.name}',
+                        percent: _percent(d),
+                        selected: selectedDeliveryId == d.id,
+                        onTap: () => _showDeliveryDetails(
+                          context,
+                          d,
+                          items,
+                          onSelectDelivery,
+                          onEditDelivery,
+                          onDeleteDelivery,
+                          onSalePriceChanged,
+                        ),
                       ),
-                    );
-                  } catch (error) {
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text('Не удалось обновить товары: $error'),
-                      ),
-                    );
-                  }
-                },
-                icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('Обновить товары'),
-              ),
-            if (canEdit && onReconcile != null)
-              OutlinedButton.icon(
-                onPressed: () => _openReconciliation(context),
-                icon: const Icon(Icons.fact_check_outlined, size: 18),
-                label: const Text('Сверка остатков'),
-              ),
-            OutlinedButton.icon(
-              onPressed: onNewDelivery,
-              icon: const Icon(Icons.local_shipping_outlined, size: 18),
-              label: const Text('Поставка'),
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'Авито',
-              onSelected: (value) {
-                if (value == 'sync') {
-                  unawaited(
-                    (onAvitoSync ?? () async => _showAvitoSync(context))(),
-                  );
-                } else if (value == 'stats') {
-                  final callback = onAvitoStats;
-                  if (callback != null) unawaited(callback());
-                } else if (value == 'prices') {
-                  final callback = onAvitoPrices;
-                  if (callback != null) unawaited(callback());
-                } else if (value == 'settings') {
-                  final callback = onAvitoSettings;
-                  if (callback != null) unawaited(callback());
-                } else if (value == 'catalog') {
-                  final callback = onAvitoCatalog;
-                  if (callback != null) unawaited(callback());
-                } else if (value == 'import') {
-                  final callback = onImportAvito;
-                  if (callback != null) unawaited(callback());
-                }
-              },
-              itemBuilder: (_) => [
-                const PopupMenuItem(
-                  value: 'sync',
-                  child: ListTile(
-                    leading: Icon(Icons.sync, size: 20),
-                    title: Text('Синхронизировать'),
-                    contentPadding: EdgeInsets.zero,
-                  ),
+                  ],
                 ),
-                if (onAvitoStats != null)
-                  const PopupMenuItem(
-                    value: 'stats',
-                    child: ListTile(
-                      leading: Icon(Icons.insights_outlined, size: 20),
-                      title: Text('Статистика'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                if (onAvitoPrices != null)
-                  const PopupMenuItem(
-                    value: 'prices',
-                    child: ListTile(
-                      leading: Icon(Icons.sell_outlined, size: 20),
-                      title: Text('Реальные цены'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                if (onAvitoSettings != null)
-                  const PopupMenuItem(
-                    value: 'settings',
-                    child: ListTile(
-                      leading: Icon(Icons.settings_outlined, size: 20),
-                      title: Text('Настройки Авито'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                if (onAvitoCatalog != null)
-                  const PopupMenuItem(
-                    value: 'catalog',
-                    child: ListTile(
-                      leading: Icon(Icons.category_outlined, size: 20),
-                      title: Text('Параметры категорий Авито'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                if (onImportAvito != null)
-                  const PopupMenuItem(
-                    value: 'import',
-                    child: ListTile(
-                      leading: Icon(Icons.table_view_outlined, size: 20),
-                      title: Text('Импорт выгрузки Авито'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-              ],
-              child: _toolbarMenu(
-                'Авито',
-                Icons.cloud_outlined,
-                const Color(0xFF7C3AED),
               ),
-            ),
-            if (canEdit && (onImportExcel != null || onExportExcel != null))
-              PopupMenuButton<String>(
-                tooltip: 'Excel',
-                onSelected: (value) {
-                  if (value == 'import') onImportExcel?.call();
-                  if (value == 'export') onExportExcel?.call();
-                },
-                itemBuilder: (_) => [
-                  if (onImportExcel != null)
-                    const PopupMenuItem(
-                      value: 'import',
-                      child: ListTile(
-                        leading: Icon(Icons.upload_file_outlined, size: 20),
-                        title: Text('Импорт товаров'),
-                        contentPadding: EdgeInsets.zero,
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (onOrders != null)
+                    Badge(
+                      isLabelVisible: activeOrdersCount > 0,
+                      label: Text('$activeOrdersCount'),
+                      child: FilledButton.tonalIcon(
+                        onPressed: onOrders,
+                        icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                        label: const Text('Заказы'),
                       ),
                     ),
-                  if (onExportExcel != null)
-                    const PopupMenuItem(
-                      value: 'export',
-                      child: ListTile(
-                        leading: Icon(Icons.download_outlined, size: 20),
-                        title: Text('Экспорт товаров'),
-                        contentPadding: EdgeInsets.zero,
+                  if (onRefreshFromServer != null)
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        try {
+                          final count = await onRefreshFromServer!();
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Обновлено с сервера: $count товаров',
+                              ),
+                            ),
+                          );
+                        } catch (error) {
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Не удалось обновить товары: $error',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Обновить товары'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => ProductAttentionDialog(
+                        products: items
+                            .where(
+                              (p) =>
+                                  selectedDeliveryId.isEmpty ||
+                                  p.deliveryId == selectedDeliveryId,
+                            )
+                            .toList(),
+                        canEdit: canEdit,
+                        onOpen: (p) => _showDetails(
+                          context,
+                          p,
+                          mediaBaseUrl,
+                          canEdit,
+                          onEditProduct,
+                          deliveries,
+                          onDeleteProduct,
+                          feedSkus,
+                          feedSkusLoaded,
+                          items,
+                          onStatusChanged: onStatusChanged,
+                        ),
+                        onEdit: onEditProduct,
+                        onReconcile: () => _openReconciliation(context),
+                        onAvito: () => onAvitoInventory?.call(),
                       ),
                     ),
+                    icon: const Icon(Icons.rule_outlined, size: 18),
+                    label: Text(
+                      'Требуют внимания (${productIssues(items.where((p) => selectedDeliveryId.isEmpty || p.deliveryId == selectedDeliveryId).toList()).length})',
+                    ),
+                  ),
+                  if (canEdit && onUndoOperation != null)
+                    OutlinedButton.icon(
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (_) => ProductOperationsDialog(
+                          products: items,
+                          deliveryId: selectedDeliveryId,
+                          onUndo: onUndoOperation!,
+                        ),
+                      ),
+                      icon: const Icon(Icons.history, size: 18),
+                      label: const Text('Операции и отмена'),
+                    ),
+                  if (canEdit && onAllocateCost != null)
+                    OutlinedButton.icon(
+                      onPressed: deliveries.isEmpty
+                          ? null
+                          : () => showDialog<void>(
+                              context: context,
+                              builder: (_) => ProductCostDialog(
+                                products: items,
+                                deliveries: deliveries,
+                                deliveryId: selectedDeliveryId,
+                                onApply: onAllocateCost!,
+                              ),
+                            ),
+                      icon: const Icon(Icons.calculate_outlined, size: 18),
+                      label: const Text('Распределить закупку'),
+                    ),
+                  if (canEdit && onReconcile != null)
+                    OutlinedButton.icon(
+                      onPressed: () => _openReconciliation(context),
+                      icon: const Icon(Icons.fact_check_outlined, size: 18),
+                      label: const Text('Сверка остатков'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: onNewDelivery,
+                    icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                    label: const Text('Поставка'),
+                  ),
+                  DashboardGlassMenu<String>(
+                    tooltip: 'Авито',
+                    onSelected: (value) {
+                      if (value == 'sync') {
+                        unawaited(
+                          (onAvitoSync ??
+                              () async => _showAvitoSync(context))(),
+                        );
+                      } else if (value == 'stats') {
+                        final callback = onAvitoStats;
+                        if (callback != null) unawaited(callback());
+                      } else if (value == 'inventory') {
+                        final callback = onAvitoInventory;
+                        if (callback != null) unawaited(callback());
+                      } else if (value == 'prices') {
+                        final callback = onAvitoPrices;
+                        if (callback != null) unawaited(callback());
+                      } else if (value == 'settings') {
+                        final callback = onAvitoSettings;
+                        if (callback != null) unawaited(callback());
+                      } else if (value == 'catalog') {
+                        final callback = onAvitoCatalog;
+                        if (callback != null) unawaited(callback());
+                      } else if (value == 'import') {
+                        final callback = onImportAvito;
+                        if (callback != null) unawaited(callback());
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (onAvitoInventory != null)
+                        const PopupMenuItem(
+                          value: 'inventory',
+                          child: ListTile(
+                            leading: Icon(Icons.inventory_2_outlined, size: 20),
+                            title: Text('Остатки и расходы'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      const PopupMenuItem(
+                        value: 'sync',
+                        child: ListTile(
+                          leading: Icon(Icons.sync, size: 20),
+                          title: Text('Синхронизировать'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      if (onAvitoStats != null)
+                        const PopupMenuItem(
+                          value: 'stats',
+                          child: ListTile(
+                            leading: Icon(Icons.insights_outlined, size: 20),
+                            title: Text('Статистика'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      if (onAvitoPrices != null)
+                        const PopupMenuItem(
+                          value: 'prices',
+                          child: ListTile(
+                            leading: Icon(Icons.sell_outlined, size: 20),
+                            title: Text('Реальные цены'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      if (onAvitoSettings != null)
+                        const PopupMenuItem(
+                          value: 'settings',
+                          child: ListTile(
+                            leading: Icon(Icons.settings_outlined, size: 20),
+                            title: Text('Настройки Авито'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      if (onAvitoCatalog != null)
+                        const PopupMenuItem(
+                          value: 'catalog',
+                          child: ListTile(
+                            leading: Icon(Icons.category_outlined, size: 20),
+                            title: Text('Параметры категорий Авито'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      if (onImportAvito != null)
+                        const PopupMenuItem(
+                          value: 'import',
+                          child: ListTile(
+                            leading: Icon(Icons.table_view_outlined, size: 20),
+                            title: Text('Импорт выгрузки Авито'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                    ],
+                    child: _toolbarMenu(
+                      'Авито',
+                      Icons.cloud_outlined,
+                      const Color(0xFF7C3AED),
+                    ),
+                  ),
+                  if (canEdit &&
+                      (onImportExcel != null || onExportExcel != null))
+                    DashboardGlassMenu<String>(
+                      tooltip: 'Excel',
+                      onSelected: (value) {
+                        if (value == 'import') onImportExcel?.call();
+                        if (value == 'export') onExportExcel?.call();
+                      },
+                      itemBuilder: (_) => [
+                        if (onImportExcel != null)
+                          const PopupMenuItem(
+                            value: 'import',
+                            child: ListTile(
+                              leading: Icon(
+                                Icons.upload_file_outlined,
+                                size: 20,
+                              ),
+                              title: Text('Импорт товаров'),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        if (onExportExcel != null)
+                          const PopupMenuItem(
+                            value: 'export',
+                            child: ListTile(
+                              leading: Icon(Icons.download_outlined, size: 20),
+                              title: Text('Экспорт товаров'),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                      ],
+                      child: _toolbarMenu(
+                        'Excel',
+                        Icons.grid_on_outlined,
+                        const Color(0xFF16A34A),
+                      ),
+                    ),
+                  TextButton.icon(
+                    onPressed: () => showProductAccounting(
+                      context,
+                      products: items,
+                      deliveries: deliveries,
+                    ),
+                    icon: const Icon(Icons.account_balance_outlined, size: 18),
+                    label: const Text('Бухгалтерия'),
+                  ),
+                  if (canEdit && delivery != null) ...[
+                    IconButton(
+                      tooltip: 'Изменить поставку',
+                      onPressed: () => onEditDelivery(delivery),
+                      icon: const Icon(Icons.edit_outlined),
+                    ),
+                    IconButton(
+                      tooltip: 'Удалить поставку',
+                      onPressed: () => onDeleteDelivery(delivery!),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  ],
                 ],
-                child: _toolbarMenu(
-                  'Excel',
-                  Icons.grid_on_outlined,
-                  const Color(0xFF16A34A),
+              ),
+              if (delivery != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    [
+                      'Стоимость поставки: ${_fmtMoney(delivery.totalCost)} ₽',
+                      'Выручка: ${_fmtMoney(_revenue(items, delivery))} ₽',
+                      'Результат поставки: ${_fmtMoney(_revenue(items, delivery) - delivery.totalCost - _sellingExpenses(items, delivery))} ₽',
+                      'Товаров: ${items.where((p) => p.deliveryId == delivery.id).length}',
+                      if (delivery.supplier.isNotEmpty) delivery.supplier,
+                      if (delivery.date.isNotEmpty) delivery.date,
+                      if (delivery.comment.isNotEmpty) delivery.comment,
+                    ].join(' · '),
+                    style: TextStyle(color: muted, fontSize: 12),
+                  ),
                 ),
-              ),
-            TextButton.icon(
-              onPressed: () => showProductAccounting(
-                context,
-                products: items,
-                deliveries: deliveries,
-              ),
-              icon: const Icon(Icons.account_balance_outlined, size: 18),
-              label: const Text('Бухгалтерия'),
-            ),
-            if (canEdit && delivery != null) ...[
-              IconButton(
-                tooltip: 'Изменить поставку',
-                onPressed: () => onEditDelivery(delivery),
-                icon: const Icon(Icons.edit_outlined),
-              ),
-              IconButton(
-                tooltip: 'Удалить поставку',
-                onPressed: () => onDeleteDelivery(delivery!),
-                icon: const Icon(Icons.delete_outline),
-              ),
+              const SizedBox(height: 10),
             ],
-          ],
-        ),
-        if (delivery != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(
-              [
-                'Стоимость поставки: ${_fmtMoney(delivery.totalCost)} ₽',
-                'Выручка: ${_fmtMoney(_revenue(items, delivery))} ₽',
-                'Прибыль: ${_fmtMoney(_revenue(items, delivery) - delivery.totalCost)} ₽',
-                'Товаров: ${items.where((p) => p.deliveryId == delivery.id).length}',
-                if (delivery.supplier.isNotEmpty) delivery.supplier,
-                if (delivery.date.isNotEmpty) delivery.date,
-                if (delivery.comment.isNotEmpty) delivery.comment,
-              ].join(' · '),
-              style: TextStyle(color: muted, fontSize: 12),
-            ),
           ),
-        const SizedBox(height: 10),
+        ),
         _ProductCatalog(
+          onSelectDelivery: onSelectDelivery,
+          onEditSale: onEditSale,
           items: items,
           deliveries: deliveries,
           selectedDeliveryId: selectedDeliveryId,
@@ -649,7 +778,7 @@ class _StockReconciliationDialogState
     final product = products.isEmpty ? null : products[_index];
     final dark = Theme.of(context).brightness == Brightness.dark;
     final muted = dark ? const Color(0xFF9CA8BA) : const Color(0xFF667085);
-    return AlertDialog(
+    return DashboardAlertDialog(
       title: const Row(
         children: [
           Icon(Icons.fact_check_outlined, color: Color(0xFF4F46E5)),
@@ -892,9 +1021,14 @@ class _StockReconciliationDialogState
       .toList();
 }
 
-double _revenue(List<Product> items, Delivery delivery) => items
-    .where((p) => p.deliveryId == delivery.id && p.sold)
-    .fold<double>(0, (sum, p) => sum + p.salePrice * p.quantity);
+double _revenue(List<Product> items, Delivery delivery) => productSales(items)
+    .where((s) => s.deliveryId == delivery.id)
+    .fold<double>(0, (sum, s) => sum + s.revenue);
+
+double _sellingExpenses(List<Product> items, Delivery delivery) =>
+    productSales(items)
+        .where((s) => s.deliveryId == delivery.id)
+        .fold<double>(0, (sum, s) => sum + s.expenseTotal);
 
 void _showDetails(
   BuildContext context,
@@ -906,26 +1040,51 @@ void _showDetails(
   Future<void> Function(Product) onDeleteProduct,
   Set<String> feedSkus,
   bool feedSkusLoaded,
-) {
-  showDialog<void>(
+  List<Product> products, {
+  void Function(Product, String)? onStatusChanged,
+}) {
+  showGeneralDialog<void>(
     context: context,
-    builder: (dialogContext) => _ProductDetailsDialog(
-      product: p,
-      mediaBaseUrl: mediaBaseUrl,
-      canEdit: canEdit,
-      deliveries: deliveries,
-      feedSkus: feedSkus,
-      feedSkusLoaded: feedSkusLoaded,
-      onEdit: () {
-        Navigator.pop(dialogContext);
-        onEditProduct(p);
-      },
-      onDelete: () {
-        Navigator.pop(dialogContext);
-        onDeleteProduct(p);
-      },
-      onClose: () => Navigator.pop(dialogContext),
-    ),
+    barrierDismissible: true,
+    barrierLabel: 'Закрыть товар',
+    transitionDuration: const Duration(milliseconds: 260),
+    transitionBuilder: (_, animation, secondaryAnimation, child) =>
+        SlideTransition(
+          position: Tween(begin: const Offset(.15, 0), end: Offset.zero)
+              .animate(
+                CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+              ),
+          child: FadeTransition(opacity: animation, child: child),
+        ),
+    pageBuilder: (dialogContext, animation, secondaryAnimation) =>
+        _ProductDetailsDialog(
+          product: p,
+          products: products,
+          mediaBaseUrl: mediaBaseUrl,
+          canEdit: canEdit,
+          deliveries: deliveries,
+          feedSkus: feedSkus,
+          feedSkusLoaded: feedSkusLoaded,
+          onEdit: () {
+            Navigator.pop(dialogContext);
+            onEditProduct(p);
+          },
+          onDelete: () {
+            Navigator.pop(dialogContext);
+            onDeleteProduct(p);
+          },
+          onClose: () => Navigator.pop(dialogContext),
+          onSell:
+              canEdit &&
+                  onStatusChanged != null &&
+                  p.status == 'in_stock' &&
+                  p.quantity > 0
+              ? () {
+                  Navigator.pop(dialogContext);
+                  onStatusChanged(p, 'sold');
+                }
+              : null,
+        ),
   );
 }
 
@@ -953,23 +1112,27 @@ String _deliveryTitle(String id, List<Delivery> deliveries) {
 class _ProductDetailsDialog extends StatefulWidget {
   const _ProductDetailsDialog({
     required this.product,
+    required this.products,
     required this.mediaBaseUrl,
     required this.canEdit,
     required this.deliveries,
     required this.onEdit,
     required this.onDelete,
     required this.onClose,
+    this.onSell,
     this.feedSkus = const {},
     this.feedSkusLoaded = false,
   });
 
   final Product product;
+  final List<Product> products;
   final String mediaBaseUrl;
   final bool canEdit;
   final List<Delivery> deliveries;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onClose;
+  final VoidCallback? onSell;
   // SKU товаров, которые есть в фиде автозагрузки Авито.
   final Set<String> feedSkus;
   final bool feedSkusLoaded;
@@ -1018,7 +1181,7 @@ class _ProductDetailsDialogState extends State<_ProductDetailsDialog> {
             ),
             const SizedBox(width: 4),
             Text(
-              inFeed ? 'На Авито' : 'Нет на Авито',
+              inFeed ? 'В фиде Авито' : 'Вне фида Авито',
               style: TextStyle(
                 fontSize: 11,
                 color: color,
@@ -1044,6 +1207,7 @@ class _ProductDetailsDialogState extends State<_ProductDetailsDialog> {
         ? ''
         : photos[_photo.clamp(0, photos.length - 1)];
     return Dialog(
+      alignment: Alignment.centerRight,
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(22),
       child: Container(
@@ -1076,8 +1240,25 @@ class _ProductDetailsDialogState extends State<_ProductDetailsDialog> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            ProductWorkflowSummary(
+                              product: p,
+                              products: widget.products,
+                            ),
+                            const SizedBox(height: 16),
                             _metrics(card, border, muted, dark),
                             const SizedBox(height: 16),
+                            if (p.avitoItemId.isNotEmpty ||
+                                p.marketplace == 'avito' ||
+                                p.avitoExpenses != null) ...[
+                              ProductSyncBadge(
+                                product: p,
+                                products: widget.products,
+                                expanded: true,
+                              ),
+                              const SizedBox(height: 16),
+                              ProductAvitoExpensesCard(product: p),
+                              const SizedBox(height: 16),
+                            ],
                             if (p.description.isNotEmpty)
                               _section(
                                 'Описание',
@@ -1416,14 +1597,11 @@ class _ProductDetailsDialogState extends State<_ProductDetailsDialog> {
   }
 
   Widget _metrics(Color card, Color border, Color muted, bool dark) {
-    final profit = p.sold && p.costPrice != null
-        ? p.salePrice - p.costPrice!
-        : p.myPrice - (p.costPrice ?? 0);
     return Row(
       children: [
         _metricCard(
           'Моя цена',
-          '${_fmtMoney(p.myPrice)} ₽',
+          '${_fmtMoney(p.onSale ? p.saleNewPrice : p.myPrice)} ₽',
           Icons.sell_outlined,
           const Color(0xFF4338CA),
           card,
@@ -1449,10 +1627,10 @@ class _ProductDetailsDialogState extends State<_ProductDetailsDialog> {
         ),
         const SizedBox(width: 8),
         _metricCard(
-          p.sold ? 'Прибыль' : 'Потенциал',
-          '${_fmtMoney(profit)} ₽',
-          Icons.trending_up,
-          profit >= 0 ? const Color(0xFF16A34A) : const Color(0xFFDC2626),
+          'Закупка / шт.',
+          p.unitCost == null ? 'Не указана' : '${_fmtMoney(p.unitCost!)} ₽',
+          Icons.shopping_bag_outlined,
+          muted,
           card,
           border,
         ),
@@ -1586,6 +1764,14 @@ class _ProductDetailsDialogState extends State<_ProductDetailsDialog> {
               label: const Text('Открыть на Авито'),
             ),
           const Spacer(),
+          if (widget.onSell != null) ...[
+            FilledButton.icon(
+              onPressed: widget.onSell,
+              icon: const Icon(Icons.point_of_sale, size: 18),
+              label: const Text('Продать'),
+            ),
+            const SizedBox(width: 8),
+          ],
           if (widget.canEdit) ...[
             TextButton.icon(
               onPressed: widget.onDelete,
@@ -1633,13 +1819,8 @@ class _DeliveryDetailsDialog extends StatelessWidget {
   final VoidCallback onClose;
 
   double get cost => delivery.totalCost;
-  double get revenue => goods
-      .where((product) => product.sold)
-      .fold<double>(
-        0,
-        (sum, product) => sum + product.salePrice * product.quantity,
-      );
-  double get profit => revenue - cost;
+  double get revenue => _revenue(goods, delivery);
+  double get profit => revenue - cost - _sellingExpenses(goods, delivery);
   double get percent =>
       cost <= 0 ? (revenue > 0 ? 100 : 0) : revenue / cost * 100;
   double get totalQuantity =>
@@ -1985,7 +2166,7 @@ class _DeliveryDetailsDialog extends StatelessWidget {
     );
     final value = await showDialog<double>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => DashboardAlertDialog(
         title: const Text('Цена продажи'),
         content: TextField(
           controller: controller,
@@ -2482,7 +2663,7 @@ String _fmtMoney(double v) =>
 void _showAvitoSync(BuildContext context) {
   showDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (dialogContext) => DashboardAlertDialog(
       title: const Text('Синхронизация с Авито'),
       content: SizedBox(
         width: 480,
@@ -2518,6 +2699,7 @@ void _showAvitoSync(BuildContext context) {
 class _ProductCatalog extends StatefulWidget {
   const _ProductCatalog({
     required this.items,
+    required this.onSelectDelivery,
     required this.deliveries,
     required this.selectedDeliveryId,
     required this.mediaBaseUrl,
@@ -2527,11 +2709,14 @@ class _ProductCatalog extends StatefulWidget {
     required this.onDeleteProduct,
     this.onBulkUpdate,
     this.onSale,
+    this.onEditSale,
     this.feedSkus = const {},
     this.feedSkusLoaded = false,
   });
 
   final List<Product> items;
+  final ValueChanged<String> onSelectDelivery;
+  final Future<void> Function(ProductSale)? onEditSale;
   final List<Delivery> deliveries;
   final String selectedDeliveryId;
   final String mediaBaseUrl;
@@ -2556,7 +2741,10 @@ class _ProductCatalog extends StatefulWidget {
 }
 
 class _ProductCatalogState extends State<_ProductCatalog> {
+  bool salesView = false;
+  String? focusedProductId;
   String query = '';
+  final _searchController = TextEditingController();
   final Set<String> statuses = {};
   String sort = 'updated';
   bool group = false;
@@ -2573,6 +2761,12 @@ class _ProductCatalogState extends State<_ProductCatalog> {
   void initState() {
     super.initState();
     _loadListPreferences();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadListPreferences() async {
@@ -2725,7 +2919,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
     );
   }
 
-  PopupMenuButton<String> _sortButton() => PopupMenuButton<String>(
+  DashboardGlassMenu<String> _sortButton() => DashboardGlassMenu<String>(
     tooltip: 'Сортировка',
     icon: const Icon(Icons.sort),
     initialValue: sort,
@@ -2781,7 +2975,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
       ),
     );
     if (widget.onStatusChanged == null) return pill;
-    return PopupMenuButton<String>(
+    return DashboardGlassMenu<String>(
       tooltip: 'Изменить статус',
       padding: EdgeInsets.zero,
       onSelected: (value) => widget.onStatusChanged!(product, value),
@@ -2843,6 +3037,10 @@ class _ProductCatalogState extends State<_ProductCatalog> {
                     widget.onDeleteProduct,
                     widget.feedSkus,
                     widget.feedSkusLoaded,
+                    widget.items,
+                    onStatusChanged: widget.canEdit
+                        ? widget.onStatusChanged
+                        : null,
                   ),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
@@ -3101,7 +3299,194 @@ class _ProductCatalogState extends State<_ProductCatalog> {
     );
   }
 
-  Widget _tile(Product p) {
+  void _openDetails(Product p) {
+    setState(() => focusedProductId = p.id);
+    _showDetails(
+      context,
+      p,
+      widget.mediaBaseUrl,
+      widget.canEdit,
+      widget.onEditProduct,
+      widget.deliveries,
+      widget.onDeleteProduct,
+      widget.feedSkus,
+      widget.feedSkusLoaded,
+      widget.items,
+      onStatusChanged: widget.canEdit ? widget.onStatusChanged : null,
+    );
+  }
+
+  Widget _quickSale(Product p) => SizedBox(
+    width: 42,
+    child:
+        widget.canEdit &&
+            widget.onStatusChanged != null &&
+            p.status == 'in_stock' &&
+            p.quantity > 0
+        ? IconButton(
+            tooltip: 'Продать · ${p.sku}',
+            icon: const Icon(Icons.point_of_sale, size: 20),
+            color: Theme.of(context).colorScheme.primary,
+            onPressed: () => widget.onStatusChanged!(p, 'sold'),
+          )
+        : null,
+  );
+
+  Widget _tableHeader() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+    child: DefaultTextStyle(
+      style: TextStyle(
+        color: Theme.of(context).hintColor,
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+      ),
+      child: Row(
+        children: [
+          const SizedBox(width: 62, child: Text('Фото')),
+          const SizedBox(width: 88, child: Text('Артикул')),
+          const Expanded(flex: 3, child: Text('Название')),
+          const Expanded(flex: 2, child: Text('Поставка')),
+          const SizedBox(width: 106, child: Text('Цена')),
+          const SizedBox(width: 74, child: Text('Кол-во')),
+          const SizedBox(width: 142, child: Text('Статус')),
+          const SizedBox(width: 116, child: Text('Авито')),
+          const SizedBox(width: 42),
+        ],
+      ),
+    ),
+  );
+
+  Widget _tile(Product p) => LayoutBuilder(
+    builder: (context, c) {
+      if (c.maxWidth < 1000 || selectMode) return _compactTile(p);
+      final photo = p.photos.firstOrNull ?? '';
+      return Material(
+        color: focusedProductId == p.id
+            ? Theme.of(
+                context,
+              ).colorScheme.primaryContainer.withValues(alpha: .25)
+            : Theme.of(context).colorScheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _openDetails(p),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 62,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: photo.isEmpty
+                          ? const SizedBox(
+                              width: 46,
+                              height: 46,
+                              child: Icon(Icons.image_outlined),
+                            )
+                          : CachedPhoto(
+                              url: _mediaPhotoUrl(photo, widget.mediaBaseUrl),
+                              width: 46,
+                              height: 46,
+                            ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 88,
+                  child: Text(
+                    p.sku,
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+                Expanded(
+                  flex: 3,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          p.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        if (p.size.isNotEmpty)
+                          Text(
+                            p.size,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Theme.of(context).hintColor,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: Text(
+                      _deliveryTitle(p.deliveryId, widget.deliveries).isEmpty
+                          ? 'Без поставки'
+                          : _deliveryTitle(p.deliveryId, widget.deliveries),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 106,
+                  child: Text(
+                    '${_fmtMoney(p.onSale ? p.saleNewPrice : p.myPrice)} ₽',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: p.onSale ? Colors.red : null,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 74,
+                  child: Text(
+                    '${_fmtNumber(p.quantity)} шт.',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                SizedBox(
+                  width: 142,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _statusMenu(p),
+                  ),
+                ),
+                SizedBox(
+                  width: 116,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _AvitoPill(product: p),
+                      const SizedBox(height: 4),
+                      ProductSyncBadge(product: p, products: widget.items),
+                    ],
+                  ),
+                ),
+                _quickSale(p),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _compactTile(Product p) {
     final name = p.name.trim().isEmpty ? 'Без названия' : p.name;
     final title = p.sku.trim().isNotEmpty ? p.sku : name;
     final firstPhoto = p.photos.isEmpty ? '' : p.photos.first;
@@ -3164,6 +3549,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
           : Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                _quickSale(p),
                 _AvitoPill(product: p),
                 const SizedBox(width: 6),
                 if (p.marketplaceKey.isNotEmpty)
@@ -3174,7 +3560,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
                 if (widget.onStatusChanged == null)
                   _StatusPill(product: p)
                 else
-                  PopupMenuButton<String>(
+                  DashboardGlassMenu<String>(
                     tooltip: 'Изменить статус',
                     onSelected: (value) => widget.onStatusChanged!(p, value),
                     itemBuilder: (_) => const [
@@ -3198,17 +3584,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
                 selected.add(p.id);
               }
             })
-          : () => _showDetails(
-              context,
-              p,
-              widget.mediaBaseUrl,
-              widget.canEdit,
-              widget.onEditProduct,
-              widget.deliveries,
-              widget.onDeleteProduct,
-              widget.feedSkus,
-              widget.feedSkusLoaded,
-            ),
+          : () => _openDetails(p),
     );
   }
 
@@ -3265,7 +3641,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
           const SizedBox(width: 4),
           Flexible(
             child: Text(
-              inFeed ? 'На Авито' : 'Нет на Авито',
+              inFeed ? 'В фиде Авито' : 'Вне фида Авито',
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 11,
@@ -3403,311 +3779,409 @@ class _ProductCatalogState extends State<_ProductCatalog> {
                   .length
             : countScope.where((product) => product.status == status).length,
     };
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(
-                    Icons.inventory_2_outlined,
-                    size: 19,
-                    color: Color(0xFF4F46E5),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'Каталог',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${items.length} поз.',
-                    style: TextStyle(fontSize: 12, color: muted),
-                  ),
-                  const Spacer(),
-                  Text(
-                    '${_fmtMoney(total)} ₽',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  SizedBox(
-                    width: 360,
-                    child: TextField(
-                      decoration: InputDecoration(
-                        isDense: true,
-                        prefixIcon: const Icon(Icons.search, size: 20),
-                        suffixIcon: query.isEmpty
-                            ? null
-                            : IconButton(
-                                tooltip: 'Очистить поиск',
-                                icon: const Icon(Icons.close, size: 18),
-                                onPressed: () => setState(() => query = ''),
-                              ),
-                        hintText: 'Артикул, название, категория…',
-                      ),
-                      onChanged: (value) => setState(() => query = value),
-                    ),
-                  ),
-                  _sortButton(),
-                  FilterChip(
-                    avatar: const Icon(Icons.account_tree_outlined, size: 16),
-                    label: const Text('По артикулу'),
-                    selected: group,
-                    onSelected: (value) {
-                      setState(() => group = value);
-                      _persistListPreferences();
-                    },
-                  ),
-                  if (widget.onBulkUpdate != null)
-                    Tooltip(
-                      message: selectMode
-                          ? 'Завершить выбор'
-                          : 'Массовые действия',
-                      child: IconButton.filledTonal(
-                        isSelected: selectMode,
-                        onPressed: () => setState(() {
-                          selectMode = !selectMode;
-                          selected.clear();
-                        }),
-                        icon: const Icon(Icons.checklist_outlined),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _statusFilter(
-                      label: 'Все',
-                      count: countScope
-                          .where((product) => product.status != 'sold')
-                          .length,
-                      color: const Color(0xFF4F46E5),
-                      active: statuses.isEmpty,
-                      onTap: () {
-                        setState(statuses.clear);
-                        _persistListPreferences();
-                      },
-                    ),
-                    for (final entry in const [
-                      ('in_stock', 'В наличии', Color(0xFF16A34A)),
-                      ('shipped', 'Отправлен', Color(0xFFF59E0B)),
-                      ('returned', 'Возврат', Color(0xFF9333EA)),
-                      ('sold', 'Продан', Color(0xFF64748B)),
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(left: 7),
-                        child: _statusFilter(
-                          label: entry.$2,
-                          count: statusCounts[entry.$1] ?? 0,
-                          color: entry.$3,
-                          active: statuses.contains(entry.$1),
-                          onTap: () {
-                            setState(() {
-                              if (statuses.contains(entry.$1)) {
-                                statuses.remove(entry.$1);
-                              } else {
-                                statuses.add(entry.$1);
-                              }
-                            });
-                            _persistListPreferences();
-                          },
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (selectMode)
-          Container(
-            margin: const EdgeInsets.only(top: 8),
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+    return SliverMainAxisGroup(
+      slivers: [
+        PinnedHeaderSliver(
+          key: const Key('products-pinned-toolbar'),
+          child: Container(
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF1C1C1E)
-                  : Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF3A3A3C)
-                    : const Color(0xFFE5E5EA),
-                width: 0.6,
-              ),
+              color: surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: border),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
+                    const Icon(
+                      Icons.inventory_2_outlined,
+                      size: 19,
+                      color: Color(0xFF4F46E5),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'Каталог',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     Text(
-                      'Выбрано: ${selected.length} из ${filtered.length}',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                      '${items.length} поз.',
+                      style: TextStyle(fontSize: 12, color: muted),
                     ),
-                    const SizedBox(width: 10),
-                    TextButton.icon(
-                      onPressed: () => setState(
-                        () => selected.addAll(
-                          filtered.map((product) => product.id),
-                        ),
+                    const Spacer(),
+                    Text(
+                      '${_fmtMoney(total)} ₽',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
                       ),
-                      icon: const Icon(Icons.select_all, size: 18),
-                      label: const Text('Выбрать все'),
                     ),
-                    if (selected.isNotEmpty)
-                      TextButton(
-                        onPressed: () => setState(selected.clear),
-                        child: const Text('Снять выбор'),
-                      ),
                   ],
                 ),
-                if (selected.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      _iosSelect<String>(
-                        hint: 'Статус',
-                        value: bulkStatus,
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'in_stock',
-                            child: Text('В наличии'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'shipped',
-                            child: Text('Отправлен'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'returned',
-                            child: Text('Возврат'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'sold',
-                            child: Text('Продан'),
-                          ),
-                        ],
-                        onChanged: (value) =>
-                            setState(() => bulkStatus = value),
+                const SizedBox(height: 10),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(
+                      value: false,
+                      icon: Icon(Icons.inventory_2_outlined),
+                      label: Text('Остатки'),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      icon: Icon(Icons.receipt_long_outlined),
+                      label: Text('Продажи'),
+                    ),
+                  ],
+                  selected: {salesView},
+                  onSelectionChanged: (value) => setState(() {
+                    salesView = value.first;
+                    selectMode = false;
+                    selected.clear();
+                  }),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 360,
+                      child: TextField(
+                        controller: _searchController,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          prefixIcon: const Icon(Icons.search, size: 20),
+                          suffixIcon: query.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: 'Очистить поиск',
+                                  icon: const Icon(Icons.close, size: 18),
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    setState(() => query = '');
+                                  },
+                                ),
+                          hintText: 'Артикул, название, категория…',
+                        ),
+                        onChanged: (value) => setState(() => query = value),
                       ),
-                      _iosSelect<String>(
-                        hint: 'Поставка',
-                        value: bulkDeliveryId,
+                    ),
+                    SizedBox(
+                      width: 210,
+                      child: DropdownButtonFormField<String>(
+                        key: ValueKey(widget.selectedDeliveryId),
+                        isExpanded: true,
+                        initialValue: widget.selectedDeliveryId,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: 'Поставка',
+                        ),
                         items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('Все поставки'),
+                          ),
                           for (final d in widget.deliveries)
                             DropdownMenuItem(
                               value: d.id,
-                              child: Text('#${d.number} ${d.name}'),
+                              child: Text(
+                                '#${d.number} ${d.name}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                         ],
-                        onChanged: (value) =>
-                            setState(() => bulkDeliveryId = value),
+                        onChanged: (v) => widget.onSelectDelivery(v ?? ''),
                       ),
-                      TextButton.icon(
-                        onPressed: _pickCategory,
-                        icon: const Icon(Icons.category_outlined, size: 18),
-                        label: const Text('Категория'),
-                      ),
-                      if (widget.onSale != null)
-                        TextButton.icon(
-                          onPressed: _pickSale,
-                          icon: const Icon(
-                            Icons.local_offer_outlined,
-                            size: 18,
-                          ),
-                          label: const Text('Распродажа'),
-                        ),
-                      FilledButton(
-                        onPressed: () {
-                          final targets = widget.items
-                              .where((p) => selected.contains(p.id))
-                              .toList();
-                          widget.onBulkUpdate!(
-                            targets,
-                            status: bulkStatus,
-                            deliveryId: bulkDeliveryId,
-                            category: null,
-                          );
-                          setState(() {
+                    ),
+                    _sortButton(),
+                    FilterChip(
+                      avatar: const Icon(Icons.account_tree_outlined, size: 16),
+                      label: const Text('По артикулу'),
+                      selected: group,
+                      onSelected: (value) {
+                        setState(() => group = value);
+                        _persistListPreferences();
+                      },
+                    ),
+                    if (widget.onBulkUpdate != null)
+                      Tooltip(
+                        message: selectMode
+                            ? 'Завершить выбор'
+                            : 'Массовые действия',
+                        child: IconButton.filledTonal(
+                          isSelected: selectMode,
+                          onPressed: () => setState(() {
+                            selectMode = !selectMode;
                             selected.clear();
-                            bulkStatus = null;
-                            bulkDeliveryId = null;
-                          });
-                        },
-                        child: const Text('Применить'),
+                          }),
+                          icon: const Icon(Icons.checklist_outlined),
+                        ),
                       ),
-                    ],
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (!salesView)
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _statusFilter(
+                          label: 'Все',
+                          count: countScope
+                              .where((product) => product.status != 'sold')
+                              .length,
+                          color: const Color(0xFF4F46E5),
+                          active: statuses.isEmpty,
+                          onTap: () {
+                            setState(statuses.clear);
+                            _persistListPreferences();
+                          },
+                        ),
+                        for (final entry in const [
+                          ('in_stock', 'В наличии', Color(0xFF16A34A)),
+                          ('shipped', 'Отправлен', Color(0xFFF59E0B)),
+                          ('returned', 'Возврат', Color(0xFF9333EA)),
+                          ('sold', 'Продан', Color(0xFF64748B)),
+                        ])
+                          Padding(
+                            padding: const EdgeInsets.only(left: 7),
+                            child: _statusFilter(
+                              label: entry.$2,
+                              count: statusCounts[entry.$1] ?? 0,
+                              color: entry.$3,
+                              active: statuses.contains(entry.$1),
+                              onTap: () {
+                                setState(() {
+                                  if (statuses.contains(entry.$1)) {
+                                    statuses.remove(entry.$1);
+                                  } else {
+                                    statuses.add(entry.$1);
+                                  }
+                                });
+                                _persistListPreferences();
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ],
               ],
             ),
           ),
-        const SizedBox(height: 8),
-        if (items.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(
-              child: Text(
-                'Ничего не найдено',
-                style: TextStyle(color: Theme.of(context).hintColor),
-              ),
-            ),
-          )
-        else if (!group)
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            child: ListView.separated(
-              key: const ValueKey('catalog-table'),
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: items.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 6),
-              itemBuilder: (context, index) => _tile(items[index]),
-            ),
-          )
-        else
-          for (final entry in _groups(items).entries)
-            ExpansionTile(
-              key: PageStorageKey(entry.key),
-              initiallyExpanded: expanded.contains(entry.key),
-              onExpansionChanged: (value) => setState(() {
-                if (value) {
-                  expanded.add(entry.key);
-                } else {
-                  expanded.remove(entry.key);
-                }
-              }),
-              title: Text(entry.key),
-              subtitle: Text(_summary(entry.value)),
-              children: [for (final p in entry.value) _tile(p)],
-            ),
+        ),
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (salesView)
+                ProductSalesView(
+                  products: widget.items,
+                  deliveryId: widget.selectedDeliveryId,
+                  query: query,
+                  onEdit: widget.canEdit ? widget.onEditSale : null,
+                  onReturn: widget.canEdit && widget.onStatusChanged != null
+                      ? (p) => widget.onStatusChanged!(p, 'returned')
+                      : null,
+                ),
+              if (!salesView && selectMode)
+                Container(
+                  margin: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF1C1C1E)
+                        : Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF3A3A3C)
+                          : const Color(0xFFE5E5EA),
+                      width: 0.6,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            'Выбрано: ${selected.length} из ${filtered.length}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(width: 10),
+                          TextButton.icon(
+                            onPressed: () => setState(
+                              () => selected.addAll(
+                                filtered.map((product) => product.id),
+                              ),
+                            ),
+                            icon: const Icon(Icons.select_all, size: 18),
+                            label: const Text('Выбрать все'),
+                          ),
+                          if (selected.isNotEmpty)
+                            TextButton(
+                              onPressed: () => setState(selected.clear),
+                              child: const Text('Снять выбор'),
+                            ),
+                        ],
+                      ),
+                      if (selected.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            _iosSelect<String>(
+                              hint: 'Статус',
+                              value: bulkStatus,
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 'in_stock',
+                                  child: Text('В наличии'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'shipped',
+                                  child: Text('Отправлен'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'returned',
+                                  child: Text('Возврат'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'sold',
+                                  child: Text('Продан'),
+                                ),
+                              ],
+                              onChanged: (value) =>
+                                  setState(() => bulkStatus = value),
+                            ),
+                            _iosSelect<String>(
+                              hint: 'Поставка',
+                              value: bulkDeliveryId,
+                              items: [
+                                for (final d in widget.deliveries)
+                                  DropdownMenuItem(
+                                    value: d.id,
+                                    child: Text('#${d.number} ${d.name}'),
+                                  ),
+                              ],
+                              onChanged: (value) =>
+                                  setState(() => bulkDeliveryId = value),
+                            ),
+                            TextButton.icon(
+                              onPressed: _pickCategory,
+                              icon: const Icon(
+                                Icons.category_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Категория'),
+                            ),
+                            if (widget.onSale != null)
+                              TextButton.icon(
+                                onPressed: _pickSale,
+                                icon: const Icon(
+                                  Icons.local_offer_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text('Распродажа'),
+                              ),
+                            FilledButton(
+                              onPressed: () {
+                                final targets = widget.items
+                                    .where((p) => selected.contains(p.id))
+                                    .toList();
+                                widget.onBulkUpdate!(
+                                  targets,
+                                  status: bulkStatus,
+                                  deliveryId: bulkDeliveryId,
+                                  category: null,
+                                );
+                                setState(() {
+                                  selected.clear();
+                                  bulkStatus = null;
+                                  bulkDeliveryId = null;
+                                });
+                              },
+                              child: const Text('Применить'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 8),
+              if (salesView)
+                const SizedBox.shrink()
+              else if (items.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 28),
+                  child: Center(
+                    child: Text(
+                      'Ничего не найдено',
+                      style: TextStyle(color: Theme.of(context).hintColor),
+                    ),
+                  ),
+                )
+              else if (!group)
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  child: LayoutBuilder(
+                    builder: (context, c) => SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(
+                        width: c.maxWidth < 1040 ? 1040 : c.maxWidth,
+                        child: Column(
+                          children: [
+                            _tableHeader(),
+                            SizedBox(
+                              height: (items.length * 76.0).clamp(
+                                76.0,
+                                MediaQuery.sizeOf(context).height * .62,
+                              ),
+                              child: ListView.separated(
+                                key: const PageStorageKey('catalog-table'),
+                                itemCount: items.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: 6),
+                                itemBuilder: (context, index) =>
+                                    _tile(items[index]),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                for (final entry in _groups(items).entries)
+                  ExpansionTile(
+                    key: PageStorageKey(entry.key),
+                    initiallyExpanded: expanded.contains(entry.key),
+                    onExpansionChanged: (value) => setState(() {
+                      if (value) {
+                        expanded.add(entry.key);
+                      } else {
+                        expanded.remove(entry.key);
+                      }
+                    }),
+                    title: Text(entry.key),
+                    subtitle: Text(_summary(entry.value)),
+                    children: [for (final p in entry.value) _tile(p)],
+                  ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -3720,7 +4194,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
     final controller = TextEditingController(text: '20');
     final value = await showDialog<double>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => DashboardAlertDialog(
         title: const Text('Распродажа'),
         content: SizedBox(
           width: 360,
@@ -3775,7 +4249,7 @@ class _ProductCatalogState extends State<_ProductCatalog> {
     final controller = TextEditingController();
     final value = await showDialog<String?>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => DashboardAlertDialog(
         title: const Text('Новая категория'),
         content: TextField(
           controller: controller,

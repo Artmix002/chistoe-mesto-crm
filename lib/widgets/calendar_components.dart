@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'calendar_visuals.dart';
+
 class CalendarAppointmentInfoRow extends StatelessWidget {
   const CalendarAppointmentInfoRow({
     super.key,
@@ -17,29 +19,41 @@ class CalendarAppointmentInfoRow extends StatelessWidget {
   final Color mainTextColor;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 19, color: const Color(0xFFF28C28)),
-        const SizedBox(width: 10),
-        SizedBox(
-          width: 105,
-          child: Text(
-            label,
-            style: TextStyle(color: mutedTextColor, fontSize: 12),
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: colors.onSurface.withValues(alpha: .045),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.onSurface.withValues(alpha: .10)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(icon, size: 19, color: colors.onSurfaceVariant),
+          const SizedBox(width: 10),
+          SizedBox(
+            width: 95,
+            child: Text(
+              label,
+              style: TextStyle(color: mutedTextColor, fontSize: 12),
+            ),
           ),
-        ),
-        Expanded(
-          child: Text(
-            value,
-            style: TextStyle(color: mainTextColor, fontWeight: FontWeight.w600),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(
+                color: mainTextColor,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
 
 class CalendarEventTile extends StatelessWidget {
@@ -71,79 +85,135 @@ class CalendarEventTile extends StatelessWidget {
   final void Function(Map<String, dynamic> event, DateTime day) onMoveToDay;
 
   @override
-  Widget build(BuildContext context) =>
-      LongPressDraggable<Map<String, dynamic>>(
-        data: event,
-        feedback: Material(
-          color: Colors.transparent,
-          child: SizedBox(
-            width: 320,
-            child: Card(child: ListTile(title: Text(_title))),
-          ),
-        ),
-        child: DragTarget<Map<String, dynamic>>(
-          onAcceptWithDetails: canEdit
-              ? (details) => onMoveToDay(details.data, selectedDay)
-              : null,
-          builder: (_, _, _) => InkWell(
-            onTap: () => onOpen(event),
-            borderRadius: BorderRadius.circular(8),
-            child: Card(
-              margin: const EdgeInsets.symmetric(vertical: 2),
-              color: Colors.transparent,
-              elevation: 0,
-              child: ListTile(
-                onTap: () => onOpen(event),
-                contentPadding: EdgeInsets.zero,
-                leading: const CircleAvatar(
-                  backgroundColor: Color(0xFFF28C28),
-                  child: Icon(Icons.event, color: Colors.white),
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final private = (event['extendedProperties'] as Map?)?['private'] as Map?;
+    final status = private?['status']?.toString() ?? '';
+    Widget card({bool highlighted = false}) => CalendarSurface(
+      flat: true,
+      highlighted: highlighted,
+      onTap: () => onOpen(event),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 430;
+          final actions = Wrap(
+            spacing: 2,
+            children: [
+              IconButton(
+                tooltip: 'Открыть карточку',
+                onPressed: () => onOpen(event),
+                icon: const Icon(Icons.open_in_new_rounded, size: 19),
+              ),
+              if (canEdit) ...[
+                IconButton(
+                  tooltip: 'Изменить',
+                  onPressed: () => onEdit(event),
+                  icon: const Icon(Icons.edit_outlined, size: 19),
                 ),
-                title: Text(
-                  _title,
-                  style: TextStyle(
-                    color: mainTextColor,
-                    fontWeight: FontWeight.w600,
+                IconButton(
+                  tooltip: 'Удалить',
+                  onPressed: () => onCancel(event),
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    size: 19,
+                    color: colors.error,
                   ),
                 ),
-                subtitle: Text(
-                  timeLabel(event),
-                  style: TextStyle(color: mutedTextColor),
+                if (onRepeat != null)
+                  IconButton(
+                    tooltip: 'Повторить через неделю',
+                    onPressed: () => onRepeat!(event),
+                    icon: const Icon(Icons.copy_rounded, size: 19),
+                  ),
+              ],
+            ],
+          );
+          final info = Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: colors.onSurface.withValues(alpha: .08),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+                child: Icon(
+                  Icons.event_note_rounded,
+                  size: 20,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    IconButton(
-                      tooltip: 'Открыть карточку',
-                      onPressed: () => onOpen(event),
-                      icon: const Icon(Icons.open_in_new),
-                    ),
-                    IconButton(
-                      tooltip: 'Изменить',
-                      onPressed: canEdit ? () => onEdit(event) : null,
-                      icon: const Icon(Icons.edit_outlined),
-                    ),
-                    IconButton(
-                      tooltip: 'Удалить',
-                      onPressed: canEdit ? () => onCancel(event) : null,
-                      icon: const Icon(
-                        Icons.delete_outline,
-                        color: Color(0xFFC94343),
+                    Text(
+                      _title,
+                      style: TextStyle(
+                        color: mainTextColor,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    if (onRepeat != null)
-                      IconButton(
-                        tooltip: 'Повторить через неделю',
-                        onPressed: canEdit ? () => onRepeat!(event) : null,
-                        icon: const Icon(Icons.copy_outlined),
+                    const SizedBox(height: 3),
+                    Text(
+                      timeLabel(event),
+                      style: TextStyle(color: mutedTextColor, fontSize: 13),
+                    ),
+                    if (status.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Text(
+                          status,
+                          style: TextStyle(
+                            color: colors.primary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                   ],
                 ),
               ),
-            ),
-          ),
-        ),
-      );
+            ],
+          );
+          return compact
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    info,
+                    Align(alignment: Alignment.centerRight, child: actions),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(child: info),
+                    actions,
+                  ],
+                );
+        },
+      ),
+    );
+    final target = DragTarget<Map<String, dynamic>>(
+      onAcceptWithDetails: canEdit
+          ? (details) => onMoveToDay(details.data, selectedDay)
+          : null,
+      builder: (context, candidates, rejected) => Padding(
+        padding: EdgeInsets.zero,
+        child: card(highlighted: candidates.isNotEmpty),
+      ),
+    );
+    if (!canEdit) return target;
+    return LongPressDraggable<Map<String, dynamic>>(
+      data: event,
+      feedback: Material(
+        color: Colors.transparent,
+        child: SizedBox(width: 320, child: card()),
+      ),
+      child: target,
+    );
+  }
 
   String get _title {
     final title = event['summary']?.toString() ?? '';

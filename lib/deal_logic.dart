@@ -1,3 +1,22 @@
+import 'calendar_logic.dart' show currentMonthPeriod;
+
+/// Corrections keep the archive ID and replace its displayed row.
+List<List<String>> mergeDealRows(
+  Iterable<List<String>> archive,
+  Iterable<List<String>> manual,
+) {
+  final manualRows = manual.toList();
+  final overrides = {
+    for (final row in manualRows)
+      if (row.length > 21 && row[21].isNotEmpty) row[21],
+  };
+  return [
+    for (final row in archive)
+      if (row.length <= 21 || !overrides.contains(row[21])) row,
+    ...manualRows,
+  ];
+}
+
 typedef DealPeriodMatcher = bool Function(String date);
 
 /// Фильтр дат сделок, общий для таблицы, Kanban и экспорта.
@@ -17,6 +36,8 @@ bool matchesDealPeriod(
   switch (filter) {
     case 'Все':
       return true;
+    case currentMonthPeriod:
+      return date.year == now.year && date.month == now.month;
     case 'Август':
       return date.year == now.year && date.month == 8;
     case 'Неделя':
@@ -112,6 +133,24 @@ double parseLocalizedNumber(String value) {
   return double.tryParse(normalized) ?? 0;
 }
 
+/// Returns a warning for allocations that exceed the available net revenue.
+String? dealPayoutWarning({
+  required double revenue,
+  required double expenses,
+  required double worker,
+  required double business,
+  double owners = 0,
+}) {
+  final values = [revenue, expenses, worker, business, owners];
+  if (values.any((value) => !value.isFinite || value < 0)) {
+    return 'Суммы должны быть конечными и неотрицательными.';
+  }
+  if (worker + business + owners > revenue - expenses + .005) {
+    return 'Выплаты превышают прибыль после расходов. Проверьте суммы.';
+  }
+  return null;
+}
+
 /// Короткая подпись источника отчисления для журнала бизнес-счёта.
 /// Сделка может не содержать клиента, поэтому автомобиль и услуга — наиболее
 /// надёжный способ понять, откуда поступила сумма.
@@ -191,34 +230,22 @@ String? _legacyDateAtStart(String value) {
 }
 
 bool _looksLikeLegacyHeader(List<String> cells) {
-  final text = cells
-      .where((cell) => cell.trim().isNotEmpty)
-      .join(' ')
-      .toLowerCase();
-  const markers = [
-    'авто',
-    'телефон',
-    'услуг',
-    'работник',
-    'исполн',
-    'стоим',
-    'выруч',
-    'расход',
-    'чист',
-    'прибыл',
-  ];
-  return markers.where(text.contains).length >= 2;
+  final car = _legacyCell(cells, 0).toLowerCase();
+  final phone = _legacyCell(cells, 1).toLowerCase();
+  final service = _legacyCell(cells, 2).toLowerCase();
+  return ((car == 'авто' || car == 'автомобиль') &&
+          (phone.startsWith('телефон') || service.startsWith('услуг'))) ||
+      (car == 'дата' &&
+          phone == 'автомобиль' &&
+          _legacyCell(cells, 5).toLowerCase() == 'выручка');
 }
 
 bool _looksLikeLegacyTotal(List<String> cells) {
-  final text = cells
-      .where((cell) => cell.trim().isNotEmpty)
-      .join(' ')
-      .toLowerCase();
-  return text.contains('итого') ||
-      text.contains('всего') ||
-      text.startsWith('итог') ||
-      _legacyCell(cells, 0).toLowerCase().startsWith('сумма');
+  return RegExp(
+        r'^(?:итого?|всего|сумма)(?:[\s:.,]|$)',
+        caseSensitive: false,
+      ).hasMatch(_legacyCell(cells, 0)) &&
+      _legacyCell(cells, 2).isEmpty;
 }
 
 /// Imports the old grouped sheet while ignoring its service rows. A deal only
@@ -237,6 +264,24 @@ DealImportResult importLegacyDealRows(Iterable<List<String>> source) {
     }
     final day = _legacyDateAtStart(_legacyCell(a, 0));
     if (day != null) date = day;
+    // На VPS может храниться уже преобразованный снимок CRM. В нём дата
+    // записана в каждой строке, а сумма находится после исполнителя.
+    final normalizedRow =
+        day != null &&
+        a.length >= 17 &&
+        _legacyCell(a, 1).isNotEmpty &&
+        _legacyCell(a, 3).isNotEmpty;
+    if (normalizedRow) {
+      final amount = parseLocalizedNumber(a[5]);
+      if (amount.isFinite && amount > 0) {
+        a[0] = day;
+        rows.add(a);
+      } else {
+        errors.add('Строка $rowNumber: не распознана выручка сделки');
+      }
+      rowNumber++;
+      continue;
+    }
     if (_looksLikeLegacyHeader(a) || _looksLikeLegacyTotal(a)) {
       rowNumber++;
       continue;
@@ -253,6 +298,7 @@ DealImportResult importLegacyDealRows(Iterable<List<String>> source) {
     // должна засорять уведомление об импорте.
     final legacyDealTemplate =
         _legacyCell(a, 0).isEmpty &&
+        _legacyCell(a, 1).isEmpty &&
         _legacyCell(a, 2).isEmpty &&
         _legacyCell(a, 3).isEmpty;
     if (legacyDealAreaIsEmpty || legacyDealTemplate) {
@@ -267,12 +313,16 @@ DealImportResult importLegacyDealRows(Iterable<List<String>> source) {
     final priceText = _legacyCell(a, 4);
     final price = parseLocalizedNumber(priceText);
     // A date row carries the date for following records and is not a deal.
-    if (day != null && service.isEmpty && priceText.isEmpty) {
+    if (day != null && service.isEmpty) {
       rowNumber++;
       continue;
     }
 
-    if (car.isNotEmpty && service.isNotEmpty && price > 0 && date.isNotEmpty) {
+    if (car.isNotEmpty &&
+        service.isNotEmpty &&
+        price.isFinite &&
+        price > 0 &&
+        date.isNotEmpty) {
       final exp = parseLocalizedNumber(_legacyCell(a, 5));
       final netText = _legacyCell(a, 6);
       final net = netText.isEmpty ? price - exp : parseLocalizedNumber(netText);

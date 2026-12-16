@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../finance.dart';
 import '../reconciliation.dart';
+import 'dashboard_glass.dart';
 
 class FinancialSummaryCard extends StatelessWidget {
   const FinancialSummaryCard({
@@ -88,10 +89,12 @@ class FinanceReconciliationCard extends StatelessWidget {
         : report.hasAccountingComparison
         ? Colors.orange
         : mutedTextColor;
-    return Container(
-      width: double.infinity,
+    return DashboardGlass(
+      surface: surfaceColor,
+      border: borderColor,
+      cornerRadius: 18,
       padding: const EdgeInsets.all(16),
-      decoration: _cardDecoration(surfaceColor, borderColor),
+      animateHighlights: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

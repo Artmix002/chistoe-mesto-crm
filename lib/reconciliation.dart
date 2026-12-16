@@ -58,23 +58,33 @@ int _findHeaderIndex(List<String> headers, Iterable<String> alternatives) {
   return -1;
 }
 
-double? _sumNamedColumn(
-  Iterable<List<String>> rows,
-  Iterable<String> alternatives, {
-  DateTime? from,
-  DateTime? to,
+/// A dated report can only compare source rows that have calendar dates.
+List<List<String>> accountingRowsForPeriod(
+  List<List<String>> rows, {
+  required DateTime? from,
+  required DateTime? to,
 }) {
-  final values = rows.toList(growable: false);
-  if (values.isEmpty) return null;
-  final headers = values.first;
-  final valueIndex = _findHeaderIndex(headers, alternatives);
+  if (rows.isEmpty || from == null || to == null) return rows;
+  final header = rows.first;
+  final dateColumn = _findHeaderIndex(header, const ['Дата', 'Дата операции']);
+  if (dateColumn < 0) return const [];
+  return [
+    header,
+    for (final row in rows.skip(1))
+      if (row.length > dateColumn &&
+          isDateWithinPeriod(row[dateColumn], from: from, to: to))
+        row,
+  ];
+}
+
+double? _sumNamedColumn(
+  List<List<String>> rows,
+  Iterable<String> alternatives,
+) {
+  if (rows.isEmpty) return null;
+  final valueIndex = _findHeaderIndex(rows.first, alternatives);
   if (valueIndex < 0) return null;
-  final dateIndex = _findHeaderIndex(headers, const ['Дата', 'Дата операции']);
-  return values.skip(1).fold<double>(0, (sum, row) {
-    if (dateIndex >= 0 && from != null && to != null) {
-      final date = dateIndex < row.length ? parseCrmDate(row[dateIndex]) : null;
-      if (date != null && (date.isBefore(from) || date.isAfter(to))) return sum;
-    }
+  return rows.skip(1).fold<double>(0, (sum, row) {
     return sum +
         (valueIndex < row.length ? parseLocalizedNumber(row[valueIndex]) : 0);
   });
@@ -88,18 +98,24 @@ FinancialReconciliation reconcileFinanceSources({
   DateTime? to,
 }) {
   final dealValues = deals.toList(growable: false);
-  final accounting = accountingRows.toList(growable: false);
+  final accounting = accountingRowsForPeriod(
+    accountingRows.toList(growable: false),
+    from: from,
+    to: to,
+  );
   final expenseTransactions = transactions.where(
     (item) => item['source']?.toString() == 'google_sheets',
   );
   var expensesSheetAmount = 0.0;
   var expensesSheetCount = 0;
   for (final item in expenseTransactions) {
-    final date = parseCrmDate(item['date']?.toString() ?? '');
     if (from != null &&
         to != null &&
-        date != null &&
-        (date.isBefore(from) || date.isAfter(to))) {
+        !isDateWithinPeriod(
+          item['date']?.toString() ?? '',
+          from: from,
+          to: to,
+        )) {
       continue;
     }
     final raw = item['amount'];
@@ -113,18 +129,15 @@ FinancialReconciliation reconcileFinanceSources({
     dealRevenue: dealValues.fold(0, (sum, deal) => sum + deal.revenue),
     dealExpenses: dealValues.fold(0, (sum, deal) => sum + deal.expenses),
     dealCount: dealValues.length,
-    accountingRevenue: _sumNamedColumn(
-      accounting,
-      const ['Выручка', 'Доходы', 'Доход'],
-      from: from,
-      to: to,
-    ),
-    accountingExpenses: _sumNamedColumn(
-      accounting,
-      const ['Расходы', 'Расход'],
-      from: from,
-      to: to,
-    ),
+    accountingRevenue: _sumNamedColumn(accounting, const [
+      'Выручка',
+      'Доходы',
+      'Доход',
+    ]),
+    accountingExpenses: _sumNamedColumn(accounting, const [
+      'Расходы',
+      'Расход',
+    ]),
     accountingRowCount: accounting.length > 1 ? accounting.length - 1 : 0,
     expensesSheetAmount: expensesSheetAmount,
     expensesSheetCount: expensesSheetCount,

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import 'calendar_components.dart';
+import 'dashboard_dialog.dart';
+import 'dashboard_glass.dart';
 
 enum CalendarAppointmentAction { move, arrived, missed }
 
@@ -10,6 +12,7 @@ class CalendarAppointmentDialog extends StatelessWidget {
     required this.event,
     required this.timeLabel,
     required this.canEdit,
+    this.canComplete = true,
     required this.mainTextColor,
     required this.mutedTextColor,
   });
@@ -17,6 +20,7 @@ class CalendarAppointmentDialog extends StatelessWidget {
   final Map<String, dynamic> event;
   final String Function(Map<String, dynamic> event) timeLabel;
   final bool canEdit;
+  final bool canComplete;
   final Color mainTextColor;
   final Color mutedTextColor;
 
@@ -28,10 +32,14 @@ class CalendarAppointmentDialog extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => DashboardAlertDialog(
+    width: 560,
     title: Row(
       children: [
-        const Icon(Icons.event_note, color: Color(0xFFF28C28)),
+        Icon(
+          Icons.event_note_rounded,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
         const SizedBox(width: 10),
         Expanded(child: Text(event['summary']?.toString() ?? 'Запись')),
       ],
@@ -50,11 +58,12 @@ class CalendarAppointmentDialog extends StatelessWidget {
               'Автомобиль',
               _field('car', 'Не указан'),
             ),
-            _row(
-              Icons.engineering_outlined,
-              'Исполнитель',
-              _field('performer', 'Не указан'),
-            ),
+            if (_field('performer', '').isNotEmpty)
+              _row(
+                Icons.engineering_outlined,
+                'Исполнители',
+                _field('performer', ''),
+              ),
             _row(
               Icons.design_services_outlined,
               'Услуга',
@@ -84,11 +93,12 @@ class CalendarAppointmentDialog extends StatelessWidget {
               Navigator.pop(context, CalendarAppointmentAction.move),
           child: const Text('Перенести'),
         ),
-        TextButton(
-          onPressed: () =>
-              Navigator.pop(context, CalendarAppointmentAction.arrived),
-          child: const Text('Приехал'),
-        ),
+        if (canComplete)
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, CalendarAppointmentAction.arrived),
+            child: const Text('Закрыть запись'),
+          ),
         TextButton(
           onPressed: () =>
               Navigator.pop(context, CalendarAppointmentAction.missed),
@@ -102,12 +112,30 @@ class CalendarAppointmentDialog extends StatelessWidget {
     ],
   );
 
-  Widget _row(IconData icon, String label, String value) =>
-      CalendarAppointmentInfoRow(
+  Widget _row(IconData icon, String label, String value) {
+    final order = [
+      Icons.schedule,
+      Icons.person_outline,
+      Icons.phone_outlined,
+      Icons.directions_car_outlined,
+      Icons.engineering_outlined,
+      Icons.design_services_outlined,
+      Icons.payments_outlined,
+      Icons.source_outlined,
+      Icons.flag_outlined,
+      Icons.notes_outlined,
+    ].indexOf(icon);
+    return DashboardReveal(
+      delay: (order * .035).clamp(0, .3),
+      distance: 6,
+      duration: const Duration(milliseconds: 420),
+      child: CalendarAppointmentInfoRow(
         icon: icon,
         label: label,
         value: value,
         mutedTextColor: mutedTextColor,
         mainTextColor: mainTextColor,
-      );
+      ),
+    );
+  }
 }

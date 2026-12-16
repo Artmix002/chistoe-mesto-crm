@@ -62,3 +62,12 @@ Avito_Drive2_Photos/
 # Локальные виртуальные окружения для проверки backend-тестов
 .venv/
 .venv311/
+
+# Local tool caches and generated release packages
+.dart-tool/
+.dartServer/
+dist/
+crm-vps-deploy.tar.gz*
+
+# Avito browser sessions contain live authentication cookies
+avito_state.json

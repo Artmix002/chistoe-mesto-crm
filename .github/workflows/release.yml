@@ -17,7 +17,47 @@ env:
   BUILD_NUMBER: ${{ github.run_number }}
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: crm
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: crm_test_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U crm -d crm_test_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.41.6'
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - run: flutter test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r backend/vps_api/requirements.txt
+      - run: python -m unittest backend.vps_api.test_safety backend.vps_api.test_avito_inventory backend.vps_api.test_api_import backend.vps_api.test_verify_media_archive
+      - name: Проверить резервное копирование и восстановление
+        run: python -m unittest backend.vps_api.test_backup_integration
+        env:
+          CRM_TEST_BACKUP_DOCKER: '1'
+      - run: pip install httpx==0.28.1
+      - name: Проверить API с PostgreSQL
+        run: python -m unittest backend.vps_api.test_postgres_integration
+        env:
+          CRM_TEST_DATABASE_URL: postgresql+psycopg://crm:test-only@127.0.0.1:5432/crm_test_ci
   build-windows:
+    needs: verify
     name: Windows
     runs-on: windows-latest
     steps:
@@ -27,7 +67,7 @@ jobs:
           channel: stable
           flutter-version: '3.41.6'
       - run: flutter pub get
-      - run: flutter build windows --release --build-name "${{ env.BUILD_NAME }}" --build-number "${{ env.BUILD_NUMBER }}" --dart-define=CRM_SERVER_URL="${{ secrets.CRM_SERVER_URL }}"
+      - run: flutter build windows --release --build-name "${{ env.BUILD_NAME }}" --build-number "${{ env.BUILD_NUMBER }}" --dart-define=CRM_BUILD_VERSION="${{ env.BUILD_NAME }}" --dart-define=CRM_BUILD_NUMBER="${{ env.BUILD_NUMBER }}" --dart-define=CRM_SERVER_URL="${{ secrets.CRM_SERVER_URL }}"
       - name: Упаковать Windows
         shell: pwsh
         run: |
@@ -44,6 +84,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    needs: verify
     name: macOS
     runs-on: macos-latest
     steps:
@@ -53,7 +94,7 @@ jobs:
           channel: stable
           flutter-version: '3.41.6'
       - run: flutter pub get
-      - run: flutter build macos --release --build-name "${{ env.BUILD_NAME }}" --build-number "${{ env.BUILD_NUMBER }}" --dart-define=CRM_SERVER_URL="${{ secrets.CRM_SERVER_URL }}"
+      - run: flutter build macos --release --build-name "${{ env.BUILD_NAME }}" --build-number "${{ env.BUILD_NUMBER }}" --dart-define=CRM_BUILD_VERSION="${{ env.BUILD_NAME }}" --dart-define=CRM_BUILD_NUMBER="${{ env.BUILD_NUMBER }}" --dart-define=CRM_SERVER_URL="${{ secrets.CRM_SERVER_URL }}"
       - name: Упаковать macOS
         run: |
           mkdir -p dist
@@ -65,6 +106,7 @@ jobs:
           if-no-files-found: error
 
   build-ios-simulator:
+    needs: verify
     name: iOS Simulator
     runs-on: macos-latest
     steps:
@@ -74,7 +116,7 @@ jobs:
           channel: stable
           flutter-version: '3.41.6'
       - run: flutter pub get
-      - run: flutter build ios --simulator --build-name "${{ env.BUILD_NAME }}" --build-number "${{ env.BUILD_NUMBER }}" --dart-define=CRM_SERVER_URL="${{ secrets.CRM_SERVER_URL }}"
+      - run: flutter build ios --simulator --build-name "${{ env.BUILD_NAME }}" --build-number "${{ env.BUILD_NUMBER }}" --dart-define=CRM_BUILD_VERSION="${{ env.BUILD_NAME }}" --dart-define=CRM_BUILD_NUMBER="${{ env.BUILD_NUMBER }}" --dart-define=CRM_SERVER_URL="${{ secrets.CRM_SERVER_URL }}"
       - name: Упаковать iOS Simulator
         run: |
           mkdir -p dist
@@ -87,17 +129,38 @@ jobs:
 
   publish:
     name: Опубликовать выпуск
-    needs: [build-windows, build-macos, build-ios-simulator]
+    needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: CRM-windows
           path: release
-          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: CRM-macos
+          path: release
+      - name: Создать описание версии и контрольные суммы
+        env:
+          RELEASE_BASE: https://github.com/${{ github.repository }}/releases/download/v${{ github.run_number }}
+        run: |
+          python3 - <<'PYCODE'
+          import hashlib, json, os
+          from pathlib import Path
+          base = os.environ['RELEASE_BASE']
+          packages = {}
+          for platform, name in [('windows', 'CRM-windows.zip'), ('macos', 'CRM-macos.zip')]:
+              path = Path('release') / name
+              packages[platform] = {'url': f'{base}/{name}', 'sha256': hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()}
+          data = {'version': os.environ['BUILD_NAME'], 'build': int(os.environ['BUILD_NUMBER']), 'notes': 'Список изменений доступен на странице выпуска GitHub.', 'packages': packages}
+          Path('release/crm-update.json').write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+          PYCODE
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
           name: CRM ${{ env.BUILD_NAME }}
           make_latest: true
           generate_release_notes: true
-          files: release/*.zip
+          files: |
+            release/*.zip
+            release/crm-update.json

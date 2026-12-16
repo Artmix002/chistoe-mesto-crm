@@ -27,7 +27,7 @@
   if (orderId) {
     const reportOrder = () => {
       const body = document.body?.innerText || '';
-      const match = body.match(/(?:^|\n)Заказ\s*\n?([^\n]+?)\s+\d+\s*[×xх]\s*[\d\s\u00a0]+₽/m);
+      const match = body.match(/(?:^|\n)Заказ\s*\n?([^\n]+?)\s+(\d+)\s*[×xх]\s*[\d\s\u00a0]+₽/m);
       if (!match) return false;
       const barcode = (body.match(/Назовите (?:номер заказа|этот номер):\s*([\d\s]+)/i) || [])[1] || '';
       const pvz = (
@@ -40,6 +40,7 @@
         type: 'order-ready',
         id: orderId,
         productTitle: match[1].trim(),
+        quantity: Number(match[2]),
         barcode: barcode.replace(/\s+/g, ''),
         pvz: pvz.replace(/\s+/g, ' ').trim(),
         shippingService: deliveryService(body),

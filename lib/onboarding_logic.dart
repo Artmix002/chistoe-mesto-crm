@@ -10,17 +10,15 @@ class OnboardingProgress {
   final bool channelConfigured;
 
   /// Каналы сообщений необязательны: CRM можно использовать без них.
-  bool get isReadyToFinish => sheetConfigured && calendarConfigured;
+  bool get isReadyToFinish => calendarConfigured;
 
   /// Индексы экранов определены в navigation.dart.
   int get nextPageIndex {
-    if (!sheetConfigured) return 6;
     if (!calendarConfigured) return 3;
     return 7;
   }
 
   String get nextStep {
-    if (!sheetConfigured) return 'Указать Google Sheets';
     if (!calendarConfigured) return 'Подключить календарь';
     return 'Настроить каналы сообщений';
   }

@@ -13,6 +13,12 @@ from xml.sax.saxutils import escape, quoteattr
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 from sqlalchemy import create_engine, text
+try:
+    from .avito_inventory import aggregate_products, project_available
+    from .avito_service import AvitoService, AvitoError
+except ImportError:
+    from avito_inventory import aggregate_products, project_available
+    from avito_service import AvitoService, AvitoError
 
 DB_URL = os.getenv('DATABASE_URL', 'postgresql+psycopg://crm:crm@db:5432/crm')
 engine = create_engine(DB_URL, pool_pre_ping=True)
@@ -25,6 +31,10 @@ create table if not exists crm_sessions (token text primary key, user_id text re
 create table if not exists crm_changes (id text primary key, scope text not null, payload jsonb not null, created_at timestamptz not null default now());
 create table if not exists crm_snapshots (scope text primary key, payload jsonb not null, revision integer not null default 0, updated_at timestamptz not null default now());
 create table if not exists crm_revisions (scope text primary key, revision integer not null default 0);
+create table if not exists crm_financial_archives (
+  id text primary key, payload jsonb not null, workbook bytea not null,
+  sha256 text not null, created_at timestamptz not null default now()
+);
 create table if not exists crm_sheets (name text primary key, rows jsonb not null, updated_at timestamptz not null default now());
 create table if not exists crm_login_failures (user_id text primary key, attempts integer not null default 0, locked_until timestamptz);
 create table if not exists crm_configuration (id integer primary key default 1, payload jsonb not null default '{}'::jsonb, updated_at timestamptz not null default now());
@@ -55,6 +65,8 @@ MERGE_SCOPES = {'products', 'deliveries', 'orders'}
 DEFAULT_SHEET_AREAS = {'Август': 'deals', 'Основное': 'finance', 'Расходы': 'finance'}
 MEDIA_DIR = os.getenv('MEDIA_DIR', '/data/media')
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
+CONTENT_MEDIA_DIR = os.getenv('CONTENT_MEDIA_DIR', '/data/content-media')
+CONTENT_MEDIA_TTL_SECONDS = 24 * 60 * 60
 PIN_ITERATIONS = 200_000
 MAX_LOGIN_ATTEMPTS = 5
 LOCKOUT_MINUTES = 5
@@ -115,6 +127,7 @@ def verify_pin(stored, pin):
 def startup():
     with engine.begin() as c:
         c.execute(text(SCHEMA))
+        c.execute(text('alter table crm_users add column if not exists payout_percent numeric(5,2)'))
         # Seed canonical revision counters for databases imported or upgraded
         # from an older schema; existing counters are never reduced.
         for row in c.execute(text('select scope,revision from crm_snapshots')).mappings():
@@ -127,18 +140,38 @@ def startup():
             permissions = {area: 'edit' for area in SCOPE_AREA.values()}
             permissions.update({'settings': 'edit', 'backup': 'edit'})
             c.execute(text("insert into crm_users(id,name,role,pin_hash,permissions) values ('owner',:name,'Владелец',:hash,:permissions)"), {'name': os.getenv('CRM_OWNER_NAME', 'Владелец'), 'hash': hash_pin(pin), 'permissions': json.dumps(permissions)})
+    avito_service.start()
+
+
+@app.on_event('shutdown')
+def shutdown():
+    avito_service.stop()
+
+
+def _avito_snapshot():
+    with engine.connect() as c:
+        rows = list(c.execute(text("select scope,payload,revision from crm_snapshots where scope in ('products','orders')")).mappings())
+    scopes = {row['scope']: row for row in rows}
+    def items(scope):
+        payload = scopes.get(scope, {}).get('payload') or {}
+        return payload.get('items') or []
+    revision = ':'.join(str(scopes.get(scope, {}).get('revision', 0)) for scope in ('products', 'orders'))
+    return items('products'), items('orders'), revision
+
+
+avito_service = AvitoService(os.getenv('AVITO_SYNC_DIR', '/data/avito/integration'), _avito_snapshot)
 
 
 def user_row(c, uid):
-    return c.execute(text('select id,name,role,active,permissions from crm_users where id=:id'), {'id': uid}).mappings().first()
+    return c.execute(text('select id,name,role,active,permissions,payout_percent from crm_users where id=:id'), {'id': uid}).mappings().first()
 
 
 def public(u):
-    return {'id': u['id'], 'name': u['name'], 'role': u['role'], 'active': u['active'], 'permissions': u['permissions']}
+    return {'id': u['id'], 'name': u['name'], 'role': u['role'], 'active': u['active'], 'permissions': u['permissions'], 'payoutPercent': float(u['payout_percent']) if u.get('payout_percent') is not None else None}
 
 
 def all_users(c):
-    return [public(x) for x in c.execute(text('select id,name,role,active,permissions from crm_users order by name')).mappings()]
+    return [public(x) for x in c.execute(text('select id,name,role,active,permissions,payout_percent from crm_users order by name')).mappings()]
 
 
 def permissions_of(user):
@@ -461,6 +494,13 @@ def _feed_category(category: str, name: str) -> str | None:
 
 
 def _feed_price(item: dict) -> int:
+    try:
+        base = float(item.get('saleBasePrice') or 0)
+        percent = float(item.get('salePercent') or 0)
+        if base > 0 and 0 < percent <= 100:
+            return int(round(base * (1 - percent / 100)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
     override = item.get('myPriceOverride')
     if isinstance(override, (int, float)) and override > 0:
         return int(round(override))
@@ -487,18 +527,19 @@ def _clip_value(value: str, limit: int) -> str:
     return clipped
 
 
-def feed_entries(items, domain: str) -> list[dict]:
+def feed_entries(items, domain: str, orders=None) -> list[dict]:
     """Возвращает записи фида автозагрузки Авито из снимка товаров.
 
     В фид попадают товары со SKU, названием, известной категорией,
-    положительной ценой и хотя бы одним фото, со статусом «в наличии» или
-    «готов к продаже». Дубли SKU пропускаются, порядок стабильный (по SKU).
+    положительной ценой и хотя бы одним фото. Строки SKU агрегируются;
+    недоступные товары передаются с прошедшим DateEnd для снятия.
     Возвращает [{sku, category, title, description, price, urls}].
     """
+    from_stock = project_available(items, orders)
     used_ids = set()
     entries = []
     sellable = sorted(
-        (item for item in items or [] if isinstance(item, dict)),
+        (item for group in from_stock.values() for item in group['rows']),
         key=lambda item: str(item.get('sku') or ''),
     )
     for item in sellable:
@@ -506,10 +547,7 @@ def feed_entries(items, domain: str) -> list[dict]:
         name = str(item.get('name') or '').strip()
         if not sku or not name or sku in used_ids:
             continue
-        status = str(item.get('status') or '').strip()
-        sold = item.get('sold') is True or (
-            bool(status) and status not in FEED_SELLABLE_STATUSES
-        )
+        sold = from_stock[sku]['quantity'] <= 0
         category = _feed_category(str(item.get('category') or ''), name)
         if category is None:
             continue
@@ -657,7 +695,7 @@ def _feed_params(catalog, item):
     return out
 
 
-def build_avito_feed(items, domain: str, catalog=None) -> str:
+def build_avito_feed(items, domain: str, catalog=None, orders=None) -> str:
     """Собирает XML фида автозагрузки Авито из снимка товаров.
 
     catalog (опционально) — справочник полей категорий Авито.
@@ -666,7 +704,7 @@ def build_avito_feed(items, domain: str, catalog=None) -> str:
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<Ads formatVersion="3" target="Avito.ru">',
     ]
-    entries = feed_entries(items, domain)
+    entries = feed_entries(items, domain, orders)
     for entry in entries:
         parts.append('<Ad>')
         parts.append(f'<Id>{escape(entry["sku"])}</Id>')
@@ -697,6 +735,8 @@ def avito_feed():
         payload = c.execute(
             text("select payload from crm_snapshots where scope='products'")
         ).scalar()
+        order_payload = c.execute(text("select payload from crm_snapshots where scope='orders'")).scalar()
+    orders = order_payload.get('items', []) if isinstance(order_payload, dict) else []
     if not isinstance(payload, dict) or not isinstance(payload.get('items'), list):
         raise HTTPException(status_code=503, detail='Products snapshot is unavailable')
     items = payload.get('items') if isinstance(payload, dict) else []
@@ -732,7 +772,7 @@ def avito_feed():
            for entry in feed_entries(items, domain)):
         raise HTTPException(status_code=503, detail='Avito category parameters are unavailable')
     return Response(
-        content=build_avito_feed(items, domain, catalog=catalog),
+        content=build_avito_feed(items, domain, catalog=catalog, orders=orders),
         media_type='application/xml',
     )
 
@@ -1227,6 +1267,50 @@ def sync_avito_catalog(client_id, client_secret, only_failed=False):
         return None, {'error': f'Не удалось обновить каталог Авито: {message}'}
 
 
+def _store_content_photo(raw):
+    if not isinstance(raw, str) or not raw or len(raw) > (MAX_PHOTO_BYTES + 2) // 3 * 4:
+        raise ValueError('Передайте фото не больше 8 МБ')
+    data = base64.b64decode(raw, validate=True)
+    with Image.open(io.BytesIO(data), formats=['JPEG', 'PNG']) as source:
+        if source.width * source.height > 32_000_000:
+            raise ValueError('Слишком большое разрешение фото')
+        photo = ImageOps.exif_transpose(source)
+        photo.thumbnail((1440, 1440))
+        image = photo.convert('RGB')
+    directory = CONTENT_MEDIA_DIR
+    os.makedirs(directory, exist_ok=True)
+    now = time.time()
+    for entry in os.scandir(directory):
+        if not re.fullmatch(r'[a-f0-9]{32}\.jpg', entry.name):
+            continue
+        try:
+            if now - entry.stat().st_mtime >= CONTENT_MEDIA_TTL_SECONDS:
+                os.unlink(entry.path)
+        except FileNotFoundError:
+            pass
+    name = f'{uuid.uuid4().hex}.jpg'
+    path = os.path.join(directory, name)
+    image.save(path, format='JPEG', quality=91)
+    return f'/content-media/{name}'
+
+
+@app.api_route('/content-media/{name}', methods=['GET', 'HEAD'], include_in_schema=False)
+def content_media(name: str):
+    """Short-lived capability URL shared with a publisher after confirmation."""
+    if not re.fullmatch(r'[a-f0-9]{32}\.jpg', name):
+        raise HTTPException(status_code=404)
+    path = os.path.join(CONTENT_MEDIA_DIR, name)
+    try:
+        if time.time() - os.path.getmtime(path) >= CONTENT_MEDIA_TTL_SECONDS:
+            raise HTTPException(status_code=404)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404)
+    return FileResponse(path, media_type='image/jpeg', headers={
+        'Cache-Control': 'private, no-store',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+    })
+
+
 @app.get('/')
 def health():
     """Readiness probe: report healthy only when PostgreSQL is reachable."""
@@ -1260,6 +1344,40 @@ def _authed_user(req):
 @app.post('/')
 def api(req: dict[str, Any]):
     op = req.get('operation', 'pushChanges')
+    if op == 'uploadContentPhoto':
+        user, auth_error = _authed_user(req)
+        if auth_error:
+            return auth_error
+        if permission_rank(user, 'deals') < 2:
+            return {'error': 'Недостаточно прав для загрузки фото работы'}
+        try:
+            return {'url': _store_content_photo(req.get('dataBase64'))}
+        except (ValueError, OSError, Image.DecompressionBombError):
+            return {'error': 'Не удалось подготовить фото JPEG или PNG. Проверьте формат и размер.'}
+    if op in ('avitoSyncConfigure', 'avitoSyncStatus', 'avitoSyncRefresh'):
+        user, auth_error = _authed_user(req)
+        if auth_error:
+            return auth_error
+        if permission_rank(user, 'stock') < 1:
+            return {'error': 'Недостаточно прав для раздела'}
+        if op == 'avitoSyncConfigure':
+            if user['role'] not in ('Владелец', 'Администратор'):
+                return {'error': 'Настройка Авито доступна владельцу и администратору'}
+            try:
+                avito_service.configure(req.get('clientId'), req.get('clientSecret'), req.get('userId'))
+            except AvitoError as error:
+                return {'error': str(error)}
+        elif op == 'avitoSyncRefresh':
+            avito_service.wakeup.set()
+        result = avito_service.status()
+        # Expense data follows the finance permission, including cached pages.
+        if permission_rank(user, 'finance') < 1:
+            result.pop('analytics', None)
+            result.pop('expensesBySku', None)
+            result.pop('analyticsPending', None)
+        # In-progress pages are internal and cannot be mistaken for a full period.
+        result.pop('analyticsPending', None)
+        return result
     # Операции с браузером выполняются вне транзакции: они могут занимать
     # десятки секунд, и держать при этом соединение с БД нельзя.
     if op == 'avitoFeedSkus':
@@ -1274,9 +1392,11 @@ def api(req: dict[str, Any]):
             payload = c.execute(
                 text("select payload from crm_snapshots where scope='products'")
             ).scalar()
+            order_payload = c.execute(text("select payload from crm_snapshots where scope='orders'")).scalar()
         items = payload.get('items') if isinstance(payload, dict) else []
+        orders = order_payload.get('items', []) if isinstance(order_payload, dict) else []
         domain = (os.environ.get('CRM_DOMAIN') or '168.113.189.186.nip.io').strip()
-        skus = [entry['sku'] for entry in feed_entries(items, domain)]
+        skus = [entry['sku'] for entry in feed_entries(items, domain, orders) if not entry['sold']]
         return {'ok': True, 'skus': skus}
     if op == 'avitoCatalogSync':
         # Полное обновление справочника категорий Авито (владелец). Ключи
@@ -1371,7 +1491,7 @@ def api(req: dict[str, Any]):
                 'errorCount': int(catalog.get('errorCount') or 0)}
     with engine.begin() as c:
         if op == 'listUsers':
-            return {'users': [public(x) for x in c.execute(text('select id,name,role,active,permissions from crm_users where active')).mappings()]}
+            return {'users': [public(x) for x in c.execute(text('select id,name,role,active,permissions,payout_percent from crm_users where active')).mappings()]}
         if op == 'login':
             u = user_row(c, req.get('userId'))
             if not u or not u['active']:
@@ -1403,11 +1523,40 @@ def api(req: dict[str, Any]):
         if op == 'logout':
             c.execute(text('delete from crm_sessions where token=:t'), {'t': token})
             return {'ok': True}
+        if op == 'changeOwnPin':
+            current, new = req.get('currentPin'), req.get('newPin')
+            if not isinstance(current, str) or not re.fullmatch(r'[0-9]{4}', current) or not isinstance(new, str) or not re.fullmatch(r'[0-9]{4}', new):
+                return {'error': 'PIN должен состоять из 4 цифр.'}
+            if current == new:
+                return {'error': 'Новый PIN должен отличаться от текущего.'}
+            stored = c.execute(text('select pin_hash from crm_users where id=:id for update'), {'id': user['id']}).scalar()
+            locked = c.execute(text('select 1 from crm_login_failures where user_id=:id and locked_until > now()'), {'id': user['id']}).scalar()
+            if locked:
+                return {'error': f'Слишком много попыток. Повторите через {LOCKOUT_MINUTES} минут.', 'errorCode': 'PIN_LOCKED'}
+            if not verify_pin(stored, current):
+                c.execute(text('insert into crm_login_failures(user_id,attempts) values (:id,1) on conflict(user_id) do update set attempts=crm_login_failures.attempts+1'), {'id': user['id']})
+                attempts = c.execute(text('select attempts from crm_login_failures where user_id=:id'), {'id': user['id']}).scalar() or 0
+                if attempts >= MAX_LOGIN_ATTEMPTS:
+                    c.execute(text(f"update crm_login_failures set attempts=0, locked_until=now() + interval '{LOCKOUT_MINUTES} minutes' where user_id=:id"), {'id': user['id']})
+                    return {'error': f'Вход заблокирован на {LOCKOUT_MINUTES} минут.', 'errorCode': 'PIN_LOCKED'}
+                return {'error': 'Неверный текущий PIN.'}
+            c.execute(text('update crm_users set pin_hash=:pin where id=:id'), {'pin': hash_pin(new), 'id': user['id']})
+            c.execute(text('delete from crm_login_failures where user_id=:id'), {'id': user['id']})
+            c.execute(text('delete from crm_sessions where user_id=:id and token<>:token'), {'id': user['id'], 'token': token})
+            return {'ok': True}
         if op == 'saveUser':
             if user['role'] not in ('Владелец', 'Администратор'):
                 return {'error': 'Недостаточно прав'}
             u = req.get('user') or {}
             user_id = str(u.get('id') or secrets.token_hex(8))
+            percent = u.get('payoutPercent')
+            if percent is not None:
+                try:
+                    percent = float(percent)
+                    if not 0 <= percent <= 100:
+                        raise ValueError()
+                except (TypeError, ValueError):
+                    return {'error': 'Процент должен быть от 0 до 100'}
             pin = str(u.get('pin') or '')
             if pin and not re.fullmatch(r'\d{4}', pin):
                 return {'error': 'PIN должен состоять из 4 цифр'}
@@ -1417,6 +1566,8 @@ def api(req: dict[str, Any]):
                 c.execute(text('delete from crm_sessions where user_id=:id'), {'id': user_id})
             else:
                 c.execute(text("update crm_users set name=:name,role=:role,active=:active,permissions=:permissions where id=:id"), {'id': user_id, 'name': str(u.get('name', '')), 'role': str(u.get('role', 'Сотрудник')), 'active': bool(u.get('active', True)), 'permissions': json.dumps(u.get('permissions') or {})})
+            c.execute(text('update crm_users set payout_percent=:percent where id=:id'),
+                      {'percent': percent, 'id': user_id})
             return {'users': all_users(c)}
         if op == 'deactivateUser':
             if user['role'] not in ('Владелец', 'Администратор'):
@@ -1453,6 +1604,18 @@ def api(req: dict[str, Any]):
             return {'url': f'/media/{name}', 'size': len(data)}
         if op == 'integrationProxy':
             return {'ok': False, 'error': 'Интеграция ещё не настроена на VPS'}
+        if op == 'readFinancialHistory':
+            area = req.get('area')
+            if area not in ('deals', 'finance') or permission_rank(user, area) < 1:
+                return {'error': 'Недостаточно прав для раздела'}
+            archive = c.execute(text('select payload from crm_financial_archives where id=:id'),
+                                {'id': 'legacy-20261216'}).scalar()
+            if archive is None:
+                return {'error': 'Финансовый архив не найден'}
+            if isinstance(archive, str):
+                archive = json.loads(archive)
+            keys = ('deals',) if area == 'deals' else ('accounting', 'expenses')
+            return {'history': {key: archive[key] for key in keys}}
         if op == 'readSheet':
             name = str(req.get('sheet') or '').strip()
             if not name:

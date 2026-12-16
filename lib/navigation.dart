@@ -14,6 +14,7 @@ const crmPages = <({String title, String subtitle})>[
     title: 'Тест-бот',
     subtitle: 'База знаний и безопасное тестирование ответов',
   ),
+  (title: 'Контент', subtitle: 'Фото работ и публикации'),
 ];
 
 const crmPageIcons = <IconData>[
@@ -27,4 +28,5 @@ const crmPageIcons = <IconData>[
   Icons.settings_outlined,
   Icons.chat_bubble_outline,
   Icons.smart_toy_outlined,
+  Icons.article_outlined,
 ];

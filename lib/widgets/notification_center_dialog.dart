@@ -1,3 +1,4 @@
+import 'dashboard_dialog.dart';
 import 'package:flutter/material.dart';
 
 import '../app_notification.dart';
@@ -15,7 +16,7 @@ class NotificationCenterDialog extends StatelessWidget {
   final Future<void> Function()? onClear;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => DashboardAlertDialog(
     title: const Text('Уведомления'),
     content: SizedBox(
       width: 560,

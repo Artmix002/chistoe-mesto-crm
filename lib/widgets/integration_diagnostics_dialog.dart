@@ -1,3 +1,4 @@
+import 'dashboard_dialog.dart';
 import 'package:flutter/material.dart';
 
 class IntegrationDiagnostic {
@@ -31,7 +32,7 @@ class IntegrationDiagnosticsDialog extends StatelessWidget {
   final bool canConfigure;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => DashboardAlertDialog(
     title: const Text('Диагностика интеграций'),
     content: SizedBox(
       width: 520,

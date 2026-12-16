@@ -40,9 +40,9 @@ const migrationSectionTitles = <String, String>{
   'serviceCatalog': 'Справочник услуг',
   'notes': 'Заметки',
   'revenuePlans': 'Планы выручки',
-  'dealsSheet': 'Лист «Август»',
-  'accountingSheet': 'Лист «Основное»',
-  'expensesSheet': 'Лист «Расходы»',
+  'dealsSheet': 'История сделок',
+  'accountingSheet': 'Архив отчётов',
+  'expensesSheet': 'История расходов',
   'knowledge': 'База знаний',
 };
 

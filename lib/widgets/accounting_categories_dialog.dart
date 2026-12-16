@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'dashboard_dialog.dart';
+
 /// Черновой редактор категорий финансовых операций.
 ///
 /// Данные сохраняются одной операцией после подтверждения, поэтому отмена
@@ -50,7 +52,7 @@ class _AccountingCategoriesDialogState
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => DashboardAlertDialog(
     title: const Text('Категории операций'),
     content: SizedBox(
       width: 360,

@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'performer_assignment.dart';
+
 class Client {
   Client({
     required this.id,
@@ -100,10 +103,7 @@ class Client {
         .toSet();
     vehicleIds.removeWhere((carName, _) => !activeCars.contains(carName));
     for (final carName in activeCars) {
-      vehicleIds.putIfAbsent(
-        carName,
-        () => 'vehicle-$id-${Uri.encodeComponent(carName.toLowerCase())}',
-      );
+      vehicleIds.putIfAbsent(carName, () => stableVehicleId(id, carName));
     }
   }
 }
@@ -183,7 +183,9 @@ class Product {
     this.soldAt = 0,
     this.status = 'in_stock',
     this.salePrice = 0,
+    this.sales = const [],
     this.statusEvents = const [],
+    this.operations = const [],
     this.updatedAt = 0,
   });
 
@@ -224,6 +226,21 @@ class Product {
   int soldAt;
   String status;
   double salePrice;
+  List<ProductSale> sales;
+  List<Map<String, dynamic>> operations;
+  // Server-derived financial data stays separate from editable product JSON.
+  AvitoProductExpenses? avitoExpenses;
+  // Read-only server stock report; excluded from editable product JSON.
+  Map<String, dynamic>? avitoStockSnapshot;
+  String? avitoExpenseError;
+  double avitoSoldUnits = 0;
+  double? get avitoUnitExpense => avitoExpenses == null || avitoSoldUnits <= 0
+      ? null
+      : avitoExpenses!.total / avitoSoldUnits;
+  double? get unitCost =>
+      costPrice ?? (purchasePrice > 0 ? purchasePrice : null);
+  double get sellingExpenses =>
+      sales.where((s) => !s.refunded).fold(0.0, (v, s) => v + s.expenseTotal);
   List<ProductStatusEvent> statusEvents;
   int updatedAt;
 
@@ -300,7 +317,9 @@ class Product {
     'soldAt': soldAt,
     'status': status,
     'salePrice': salePrice,
+    'sales': sales.map((s) => s.toJson()).toList(),
     'statusEvents': statusEvents.map((e) => e.toJson()).toList(),
+    'operations': operations,
     'updatedAt': updatedAt,
   };
   factory Product.fromJson(Map<String, dynamic> j) => Product(
@@ -342,12 +361,103 @@ class Product {
     soldAt: (j['soldAt'] as num?)?.toInt() ?? 0,
     status: '${j['status'] ?? (j['sold'] == true ? 'sold' : 'in_stock')}',
     salePrice: (j['salePrice'] as num?)?.toDouble() ?? 0,
+    sales: (j['sales'] as List? ?? const [])
+        .whereType<Map>()
+        .map((s) => ProductSale.fromJson(Map<String, dynamic>.from(s)))
+        .toList(),
     statusEvents: (j['statusEvents'] as List? ?? const [])
         .whereType<Map>()
         .map((e) => ProductStatusEvent.fromJson(Map<String, dynamic>.from(e)))
         .toList(),
+    operations: (j['operations'] as List? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList(),
     updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
   );
+}
+
+/// A sale is kept when goods return to stock; expenses belong to the operation,
+/// not to an individual remaining unit of the SKU.
+class ProductSale {
+  ProductSale({
+    required this.id,
+    required this.sku,
+    required this.name,
+    required this.deliveryId,
+    required this.quantity,
+    required this.unitPrice,
+    required this.date,
+    this.unitCost,
+    this.channel = 'Лично',
+    this.expenses = const {},
+    this.refunded = false,
+    this.usesAvitoExpenses = false,
+    this.avitoExpense,
+  });
+  final String id, sku, name, deliveryId, date, channel;
+  final double quantity, unitPrice;
+  final double? unitCost;
+  final Map<String, double> expenses;
+  final bool refunded;
+  final bool usesAvitoExpenses;
+  final double? avitoExpense;
+  double get expenseTotal => usesAvitoExpenses
+      ? (refunded ? 0 : avitoExpense ?? 0)
+      : expenses.values.fold(0.0, (a, b) => a + b);
+  double get revenue => refunded ? 0 : quantity * unitPrice;
+  double? get profit => usesAvitoExpenses && avitoExpense == null && !refunded
+      ? null
+      : refunded
+      ? -expenseTotal
+      : unitCost == null
+      ? null
+      : revenue - unitCost! * quantity - expenseTotal;
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'sku': sku,
+    'name': name,
+    'deliveryId': deliveryId,
+    'quantity': quantity,
+    'unitPrice': unitPrice,
+    'unitCost': unitCost,
+    'date': date,
+    'channel': channel,
+    'expenses': expenses,
+    'refunded': refunded,
+  };
+  factory ProductSale.fromJson(Map<String, dynamic> j) => ProductSale(
+    id: '${j['id']}',
+    sku: '${j['sku'] ?? ''}',
+    name: '${j['name'] ?? ''}',
+    deliveryId: '${j['deliveryId'] ?? ''}',
+    quantity: (j['quantity'] as num?)?.toDouble() ?? 1,
+    unitPrice: (j['unitPrice'] as num?)?.toDouble() ?? 0,
+    unitCost: (j['unitCost'] as num?)?.toDouble(),
+    date: '${j['date'] ?? ''}',
+    channel: '${j['channel'] ?? 'Лично'}',
+    refunded: j['refunded'] == true,
+    expenses: (j['expenses'] as Map? ?? {}).map(
+      (k, v) => MapEntry('$k', (v as num).toDouble()),
+    ),
+  );
+}
+
+class AvitoProductExpenses {
+  const AvitoProductExpenses({
+    required this.total,
+    required this.money,
+    required this.bonus,
+    required this.from,
+    required this.to,
+    required this.checkedAt,
+    required this.itemId,
+    required this.userId,
+  });
+  final double total;
+  final double? money, bonus;
+  final String from, to, itemId, userId;
+  final int checkedAt;
 }
 
 extension ProductStatusRecording on Product {
@@ -514,6 +624,7 @@ class UserProfile {
     required this.name,
     required this.role,
     this.active = true,
+    this.payoutPercent,
     Map<String, String>? permissions,
   }) : permissions = Map<String, String>.from(permissions ?? const {});
 
@@ -521,6 +632,7 @@ class UserProfile {
   String name;
   String role;
   bool active;
+  double? payoutPercent;
   Map<String, String> permissions;
 
   Map<String, dynamic> toJson() => {
@@ -528,6 +640,7 @@ class UserProfile {
     'name': name,
     'role': role,
     'active': active,
+    'payoutPercent': payoutPercent,
     'permissions': permissions,
   };
 
@@ -536,6 +649,7 @@ class UserProfile {
     name: '${json['name'] ?? ''}',
     role: '${json['role'] ?? 'Только просмотр'}',
     active: json['active'] != false,
+    payoutPercent: (json['payoutPercent'] as num?)?.toDouble(),
     permissions: json['permissions'] is Map
         ? (json['permissions'] as Map).map(
             (key, value) => MapEntry(key.toString(), value.toString()),
@@ -561,6 +675,8 @@ class Deal {
     this.revenue = 0,
     this.expenses = 0,
     this.workerPayout = 0,
+    this.historicalEgorPayout = 0,
+    this.performerShares = const [],
     this.businessReserve = 0,
     this.ownerProfit = 0,
     this.source = '',
@@ -581,6 +697,8 @@ class Deal {
   double revenue;
   double expenses;
   double workerPayout;
+  final double historicalEgorPayout;
+  final List<PerformerShare> performerShares;
   double businessReserve;
   double ownerProfit;
   String source;
@@ -606,6 +724,8 @@ class Deal {
     'revenue': revenue,
     'expenses': expenses,
     'workerPayout': workerPayout,
+    'historicalEgorPayout': historicalEgorPayout,
+    'performerShares': performerShares.map((share) => share.toJson()).toList(),
     'businessReserve': businessReserve,
     'ownerProfit': ownerProfit,
     'source': source,
@@ -625,6 +745,11 @@ class Deal {
     revenue: (j['revenue'] as num?)?.toDouble() ?? 0,
     expenses: (j['expenses'] as num?)?.toDouble() ?? 0,
     workerPayout: (j['workerPayout'] as num?)?.toDouble() ?? 0,
+    historicalEgorPayout: (j['historicalEgorPayout'] as num?)?.toDouble() ?? 0,
+    performerShares: readPerformerShares([
+      for (var i = 0; i < 22; i++) '',
+      jsonEncode(j['performerShares'] ?? []),
+    ]),
     businessReserve: (j['businessReserve'] as num?)?.toDouble() ?? 0,
     ownerProfit: (j['ownerProfit'] as num?)?.toDouble() ?? 0,
     source: '${j['source'] ?? ''}',
@@ -664,6 +789,8 @@ class Deal {
       revenue: amount(5),
       expenses: amount(6),
       workerPayout: amount(9),
+      historicalEgorPayout: amount(15),
+      performerShares: readPerformerShares(row),
       businessReserve: amount(11),
       ownerProfit: amount(12),
       source: row.length > 18 ? row[18] : '',
@@ -671,6 +798,9 @@ class Deal {
     );
   }
 }
+
+String stableVehicleId(String clientId, String carName) =>
+    'vehicle-$clientId-${Uri.encodeComponent(carName.trim().toLowerCase())}';
 
 String stableClientId({required String phone, required String name}) {
   var digits = phone.replaceAll(RegExp(r'[^0-9]'), '');
@@ -707,7 +837,7 @@ List<String> parseCsvLine(String line) {
 }
 
 /// Parses a complete RFC4180 CSV document, including quoted line breaks.
-List<List<String>> parseCsv(String text) {
+List<List<String>> parseCsv(String text, {bool keepEmptyRows = false}) {
   final rows = <List<String>>[];
   final row = <String>[];
   final cell = StringBuffer();
@@ -728,7 +858,7 @@ List<List<String>> parseCsv(String text) {
       if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') i++;
       row.add(cell.toString());
       cell.clear();
-      if (row.any((value) => value.isNotEmpty)) {
+      if (keepEmptyRows || row.any((value) => value.isNotEmpty)) {
         rows.add(List<String>.from(row));
       }
       row.clear();
@@ -773,6 +903,7 @@ class Order {
     this.stockWrittenOff = false,
     this.stockWriteOffAt = 0,
     this.saleProductId = '',
+    this.inventoryProductId = '',
     this.updatedAt = 0,
   });
 
@@ -799,6 +930,9 @@ class Order {
   bool stockWrittenOff;
   int stockWriteOffAt;
   String saleProductId;
+
+  /// Exact split row occupied by this order (shipped/return/sale).
+  String inventoryProductId;
   int updatedAt;
 
   Map<String, dynamic> toJson() => {
@@ -822,6 +956,7 @@ class Order {
     'stockWrittenOff': stockWrittenOff,
     'stockWriteOffAt': stockWriteOffAt,
     'saleProductId': saleProductId,
+    'inventoryProductId': inventoryProductId,
     'updatedAt': updatedAt,
   };
 
@@ -846,6 +981,7 @@ class Order {
     stockWrittenOff: j['stockWrittenOff'] == true,
     stockWriteOffAt: (j['stockWriteOffAt'] as num?)?.toInt() ?? 0,
     saleProductId: '${j['saleProductId'] ?? ''}',
+    inventoryProductId: '${j['inventoryProductId'] ?? ''}',
     updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
   );
 }

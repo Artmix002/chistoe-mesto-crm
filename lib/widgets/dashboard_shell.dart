@@ -1,6 +1,11 @@
+import 'dart:ui' show FontFeature, ImageFilter;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../layout.dart';
+import 'dashboard_glass.dart';
+import 'dashboard_background.dart';
 
 /// Общая адаптивная оболочка рабочего стола CRM.
 ///
@@ -16,13 +21,14 @@ class DashboardShell extends StatelessWidget {
     required this.now,
     required this.hasUnreadNotifications,
     required this.onOpenNotifications,
-    required this.onThemeChanged,
     this.selectedPage = 0,
     this.mobileDestinations = const [],
     this.onPageSelected,
-    this.sidebarVisible = true,
-    this.onToggleSidebar,
+    this.sidebarCollapsed = false,
+    this.headerControl,
+    this.background = DashboardBackground.prism,
     required this.body,
+    this.bodyHandlesScrolling = false,
   });
 
   final bool darkMode;
@@ -31,89 +37,225 @@ class DashboardShell extends StatelessWidget {
   final DateTime now;
   final bool hasUnreadNotifications;
   final VoidCallback onOpenNotifications;
-  final ValueChanged<bool> onThemeChanged;
   final int selectedPage;
   final List<DashboardMobileDestination> mobileDestinations;
   final ValueChanged<int>? onPageSelected;
   final Widget body;
-  final bool sidebarVisible;
-  final VoidCallback? onToggleSidebar;
+  final bool bodyHandlesScrolling;
+  final bool sidebarCollapsed;
+  final Widget? headerControl;
+  final DashboardBackground background;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final compact = usesCompactNavigation(constraints.maxWidth);
+      final scheme = Theme.of(context).colorScheme;
+      final gutter = compact ? 16.0 : 28.0;
+      final toolbarHeight = compact ? 56.0 : 64.0;
+      final showDashboardBackdrop =
+          (selectedPage == 0 ||
+              selectedPage == 2 ||
+              selectedPage == 3 ||
+              selectedPage == 4 ||
+              selectedPage == 6 ||
+              selectedPage == 7) &&
+          !MediaQuery.highContrastOf(context);
+      final mainSurface = darkMode
+          ? const Color(0xFF211E23)
+          : const Color(0xFFF9F5F0);
+      final mainTint = mainSurface.withValues(alpha: darkMode ? .78 : .84);
+      final floatingBar =
+          compact && mobileDestinations.length >= 2 && onPageSelected != null;
+      final sidebarPanel = Stack(
+        fit: StackFit.expand,
+        children: [
+          if (compact && !MediaQuery.highContrastOf(context))
+            DashboardAmbientBackdrop(background: background),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(sidebarInset),
+              child: sidebar,
+            ),
+          ),
+        ],
+      );
       return Scaffold(
-        backgroundColor: darkMode
-            ? const Color(0xFF101216)
-            : const Color(0xFFF5F6F8),
+        extendBody: floatingBar,
+        backgroundColor: scheme.surface,
         drawer: compact
-            ? Drawer(width: 286, child: SafeArea(child: sidebar))
+            ? Drawer(
+                width: 286,
+                backgroundColor: Colors.transparent,
+                child: sidebarPanel,
+              )
             : null,
-        bottomNavigationBar:
-            compact && mobileDestinations.length >= 2 && onPageSelected != null
+        bottomNavigationBar: floatingBar
             ? _MobileNavigationBar(
-                darkMode: darkMode,
                 selectedPage: selectedPage,
                 destinations: mobileDestinations,
                 onPageSelected: onPageSelected!,
               )
             : null,
-        body: Row(
-          children: [
-            if (!compact && sidebarVisible)
-              SizedBox(width: 220, child: sidebar),
-            Expanded(
-              child: Container(
-                color: darkMode
-                    ? const Color(0xFF101216)
-                    : const Color(0xFFF5F6F8),
-                child: SafeArea(
-                  bottom: false,
-                  child: Column(
-                    children: [
-                      _Header(
-                        compact: compact,
-                        darkMode: darkMode,
-                        title: title,
-                        now: now,
-                        hasUnreadNotifications: hasUnreadNotifications,
-                        onOpenNotifications: onOpenNotifications,
-                        onThemeChanged: onThemeChanged,
-                        sidebarVisible: sidebarVisible,
-                        onToggleSidebar: onToggleSidebar,
+        body: Builder(
+          builder: (context) {
+            final bottomGutter = floatingBar
+                ? MediaQuery.paddingOf(context).bottom
+                : 0.0;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (showDashboardBackdrop)
+                  DashboardAmbientBackdrop(background: background),
+                Row(
+                  children: [
+                    if (!compact)
+                      AnimatedContainer(
+                        duration: dashboardReduceMotion(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 420),
+                        curve: Curves.easeOutQuart,
+                        width: sidebarCollapsed
+                            ? sidebarCollapsedWidth
+                            : sidebarExpandedWidth,
+                        child: sidebarPanel,
                       ),
-                      Expanded(
-                        child: SingleChildScrollView(
-                          padding: EdgeInsets.all(compact ? 16 : 32),
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 180),
-                            switchInCurve: Curves.easeOutCubic,
-                            switchOutCurve: Curves.easeInCubic,
-                            transitionBuilder: (child, animation) =>
-                                FadeTransition(
-                                  opacity: animation,
-                                  child: SlideTransition(
-                                    position: Tween<Offset>(
-                                      begin: const Offset(0, .015),
-                                      end: Offset.zero,
-                                    ).animate(animation),
-                                    child: child,
+                    Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.all(compact ? 0 : 8),
+                        child: DecoratedBox(
+                          position: DecorationPosition.foreground,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: Color.alphaBlend(
+                                Colors.white.withValues(
+                                  alpha: darkMode ? .19 : .85,
+                                ),
+                                scheme.outlineVariant.withValues(alpha: .5),
+                              ),
+                              width: 1.2,
+                            ),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(20),
+                            child: ColoredBox(
+                              color: showDashboardBackdrop
+                                  ? Colors.transparent
+                                  : darkMode
+                                  ? const Color(0xFF141415)
+                                  : const Color(0xFFF6F5F2),
+                              child: SafeArea(
+                                bottom: false,
+                                child: BackdropGroup(
+                                  child: Stack(
+                                    children: [
+                                      if (showDashboardBackdrop)
+                                        Positioned.fill(
+                                          child: BackdropFilter(
+                                            filter: ImageFilter.blur(
+                                              sigmaX: 16,
+                                              sigmaY: 16,
+                                            ),
+                                            child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                color: mainSurface.withValues(
+                                                  alpha: darkMode ? .62 : .66,
+                                                ),
+                                                gradient: LinearGradient(
+                                                  begin: Alignment.topLeft,
+                                                  end: Alignment.bottomRight,
+                                                  stops: const [0, .28, .54, 1],
+                                                  colors: [
+                                                    Color.alphaBlend(
+                                                      Colors.white.withValues(
+                                                        alpha: darkMode
+                                                            ? .13
+                                                            : .46,
+                                                      ),
+                                                      mainTint,
+                                                    ),
+                                                    Color.alphaBlend(
+                                                      Colors.white.withValues(
+                                                        alpha: darkMode
+                                                            ? .045
+                                                            : .13,
+                                                      ),
+                                                      mainTint,
+                                                    ),
+                                                    mainTint,
+                                                    Color.alphaBlend(
+                                                      scheme.primary.withValues(
+                                                        alpha: darkMode
+                                                            ? .075
+                                                            : .055,
+                                                      ),
+                                                      mainTint,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                              child: const SizedBox.expand(),
+                                            ),
+                                          ),
+                                        ),
+                                      Positioned.fill(
+                                        child: DashboardReveal(
+                                          key: ValueKey(selectedPage),
+                                          distance: 12,
+                                          duration: const Duration(
+                                            milliseconds: 320,
+                                          ),
+                                          child: bodyHandlesScrolling
+                                              ? Padding(
+                                                  padding: EdgeInsets.fromLTRB(
+                                                    gutter,
+                                                    toolbarHeight + 20,
+                                                    gutter,
+                                                    16 + bottomGutter,
+                                                  ),
+                                                  child: body,
+                                                )
+                                              : SingleChildScrollView(
+                                                  key: ValueKey(selectedPage),
+                                                  padding: EdgeInsets.fromLTRB(
+                                                    gutter,
+                                                    toolbarHeight + 22,
+                                                    gutter,
+                                                    26 + bottomGutter,
+                                                  ),
+                                                  child: body,
+                                                ),
+                                        ),
+                                      ),
+                                      Positioned(
+                                        top: 0,
+                                        left: 0,
+                                        right: 0,
+                                        child: _Header(
+                                          height: toolbarHeight,
+                                          gutter: gutter,
+                                          compact: compact,
+                                          darkMode: darkMode,
+                                          title: title,
+                                          now: now,
+                                          control: headerControl,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                            child: KeyedSubtree(
-                              key: ValueKey(selectedPage),
-                              child: body,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         ),
       );
     },
@@ -136,13 +278,11 @@ class DashboardMobileDestination {
 
 class _MobileNavigationBar extends StatelessWidget {
   const _MobileNavigationBar({
-    required this.darkMode,
     required this.selectedPage,
     required this.destinations,
     required this.onPageSelected,
   });
 
-  final bool darkMode;
   final int selectedPage;
   final List<DashboardMobileDestination> destinations;
   final ValueChanged<int> onPageSelected;
@@ -157,40 +297,127 @@ class _MobileNavigationBar extends StatelessWidget {
         (destination) => destination.isMore,
       );
     }
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final reduce =
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context);
+    final duration = reduce ? Duration.zero : const Duration(milliseconds: 320);
+    final index = selectedIndex < 0 ? 0 : selectedIndex;
     return SafeArea(
       top: false,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: darkMode ? const Color(0xFF1A1D23) : Colors.white,
-          border: Border(
-            top: BorderSide(
-              color: darkMode
-                  ? const Color(0xFF30343B)
-                  : const Color(0xFFE7E9ED),
-            ),
+      minimum: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: DashboardGlass(
+        surface: colors.surface,
+        border: colors.outlineVariant,
+        cornerRadius: 28,
+        tintOpacity: dark ? .79 : .86,
+        child: SizedBox(
+          height: 62,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              IgnorePointer(
+                child: AnimatedAlign(
+                  duration: duration,
+                  curve: Curves.easeOutCubic,
+                  alignment: AlignmentDirectional(
+                    -1 + 2 * index / (destinations.length - 1),
+                    0,
+                  ),
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / destinations.length,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      child: TweenAnimationBuilder<double>(
+                        key: ValueKey(index),
+                        tween: Tween(begin: reduce ? 1 : .86, end: 1),
+                        duration: duration,
+                        curve: Curves.easeOutBack,
+                        builder: (context, amount, child) => Transform.scale(
+                          scaleX: amount,
+                          scaleY: 2 - amount,
+                          child: child,
+                        ),
+                        child: Container(
+                          height: 52,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(
+                              color: colors.primary.withValues(alpha: .36),
+                            ),
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                colors.primary.withValues(alpha: .28),
+                                colors.primary.withValues(alpha: .10),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              NavigationBarTheme(
+                data: NavigationBarTheme.of(context).copyWith(
+                  labelTextStyle: WidgetStateProperty.resolveWith(
+                    (states) => TextStyle(
+                      fontSize: 10,
+                      fontWeight: states.contains(WidgetState.selected)
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: states.contains(WidgetState.selected)
+                          ? colors.onSurface
+                          : colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                child: NavigationBar(
+                  height: 62,
+                  elevation: 0,
+                  backgroundColor: Colors.transparent,
+                  surfaceTintColor: Colors.transparent,
+                  indicatorColor: Colors.transparent,
+                  animationDuration: reduce
+                      ? Duration.zero
+                      : const Duration(milliseconds: 220),
+                  selectedIndex: index,
+                  labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+                  onDestinationSelected: (index) {
+                    final destination = destinations[index];
+                    if (Theme.of(context).platform == TargetPlatform.iOS &&
+                        (destination.isMore ||
+                            destination.pageIndex != selectedPage)) {
+                      HapticFeedback.selectionClick();
+                    }
+                    if (destination.isMore) {
+                      Scaffold.of(context).openDrawer();
+                      return;
+                    }
+                    onPageSelected(destination.pageIndex);
+                  },
+                  destinations: destinations.map((destination) {
+                    return NavigationDestination(
+                      icon: Icon(
+                        destination.icon,
+                        size: 21,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      selectedIcon: Icon(
+                        destination.icon,
+                        size: 22,
+                        color: colors.primary,
+                      ),
+                      label: destination.label,
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
           ),
-        ),
-        child: NavigationBar(
-          height: 72,
-          backgroundColor: Colors.transparent,
-          indicatorColor: const Color(0x33F28C28),
-          selectedIndex: selectedIndex < 0 ? 0 : selectedIndex,
-          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-          onDestinationSelected: (index) {
-            final destination = destinations[index];
-            if (destination.isMore) {
-              Scaffold.of(context).openDrawer();
-              return;
-            }
-            onPageSelected(destination.pageIndex);
-          },
-          destinations: destinations.map((destination) {
-            return NavigationDestination(
-              icon: Icon(destination.icon, size: 23),
-              selectedIcon: Icon(destination.icon, size: 23),
-              label: destination.label,
-            );
-          }).toList(),
         ),
       ),
     );
@@ -199,220 +426,157 @@ class _MobileNavigationBar extends StatelessWidget {
 
 class _Header extends StatelessWidget {
   const _Header({
+    required this.height,
+    required this.gutter,
     required this.compact,
     required this.darkMode,
     required this.title,
     required this.now,
-    required this.hasUnreadNotifications,
-    required this.onOpenNotifications,
-    required this.onThemeChanged,
-    this.sidebarVisible = true,
-    this.onToggleSidebar,
+    required this.control,
   });
 
-  final bool compact;
-  final bool darkMode;
+  final double height, gutter;
+  final bool compact, darkMode;
   final String title;
   final DateTime now;
-  final bool hasUnreadNotifications;
-  final VoidCallback onOpenNotifications;
-  final ValueChanged<bool> onThemeChanged;
-  final bool sidebarVisible;
-  final VoidCallback? onToggleSidebar;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    height: compact ? 64 : 72,
-    padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 32),
-    decoration: BoxDecoration(
-      color: darkMode ? const Color(0xFF1A1D23) : Colors.white,
-      border: Border(
-        bottom: BorderSide(
-          color: darkMode ? const Color(0xFF30343B) : const Color(0xFFE7E9ED),
-        ),
-      ),
-    ),
-    child: Stack(
-      alignment: Alignment.center,
-      children: [
-        if (compact)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 56),
-            child: Semantics(
-              header: true,
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: darkMode ? Colors.white : const Color(0xFF191B20),
-                  fontSize: 20,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0,
-                ),
-              ),
-            ),
-          )
-        else
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Semantics(
-              header: true,
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: darkMode ? Colors.white : const Color(0xFF191B20),
-                  fontSize: 23,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!compact && onToggleSidebar != null)
-                IconButton(
-                  tooltip: sidebarVisible ? 'Скрыть меню' : 'Показать меню',
-                  onPressed: onToggleSidebar,
-                  icon: Icon(
-                    sidebarVisible ? Icons.menu_open : Icons.menu,
-                    color: darkMode
-                        ? const Color(0xFFD7DAE0)
-                        : const Color(0xFF6E737C),
-                  ),
-                ),
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  IconButton(
-                    tooltip: 'Уведомления',
-                    onPressed: onOpenNotifications,
-                    icon: Icon(
-                      Icons.notifications_none,
-                      color: darkMode
-                          ? const Color(0xFFD7DAE0)
-                          : const Color(0xFF6E737C),
-                    ),
-                  ),
-                  if (hasUnreadNotifications)
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFF28C28),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              SizedBox(width: compact ? 2 : 8),
-              Tooltip(
-                message: darkMode
-                    ? 'Включить дневную тему'
-                    : 'Включить ночную тему',
-                child: Semantics(
-                  button: true,
-                  label: darkMode
-                      ? 'Включить дневную тему'
-                      : 'Включить ночную тему',
-                  child: InkWell(
-                    onTap: () => onThemeChanged(!darkMode),
-                    borderRadius: BorderRadius.circular(compact ? 24 : 10),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 300),
-                      curve: Curves.easeInOutCubic,
-                      padding: EdgeInsets.all(compact ? 10 : 11),
-                      constraints: const BoxConstraints(
-                        minWidth: 40,
-                        minHeight: 40,
-                      ),
-                      decoration: BoxDecoration(
-                        color: compact
-                            ? Colors.transparent
-                            : darkMode
-                            ? const Color(0xFF2A2E36)
-                            : Colors.white,
-                        borderRadius: BorderRadius.circular(compact ? 24 : 10),
-                        border: compact
-                            ? null
-                            : Border.all(color: const Color(0xFFF28C28)),
-                      ),
-                      child: AnimatedRotation(
-                        turns: darkMode ? 0.5 : 0,
-                        duration: const Duration(milliseconds: 350),
-                        curve: Curves.easeOutBack,
-                        child: Icon(
-                          darkMode ? Icons.dark_mode : Icons.light_mode,
-                          color: const Color(0xFFF28C28),
-                          size: 19,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              if (!compact) ...[
-                const SizedBox(width: 10),
-                _Clock(now: now, compact: false),
-              ],
-            ],
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-class _Clock extends StatelessWidget {
-  const _Clock({required this.now, required this.compact});
-
-  final DateTime now;
-  final bool compact;
+  final Widget? control;
 
   @override
   Widget build(BuildContext context) {
-    final time =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    final full =
-        '${now.day.toString().padLeft(2, '0')}.${now.month.toString().padLeft(2, '0')}.${now.year}  ${['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'][now.weekday - 1]}  $time:${now.second.toString().padLeft(2, '0')}';
-    return Tooltip(
-      message: full,
-      child: Container(
-        padding: EdgeInsets.symmetric(
-          horizontal: compact ? 10 : 14,
-          vertical: 9,
-        ),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF28C28),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.access_time, color: Colors.white, size: 18),
-            if (!compact) ...[
-              const SizedBox(width: 8),
-              Text(
-                full,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
+    final scheme = Theme.of(context).colorScheme;
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    final highContrast = MediaQuery.highContrastOf(context);
+    final toolbar = ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        child: Container(
+          height: height,
+          padding: EdgeInsets.symmetric(horizontal: gutter),
+          decoration: BoxDecoration(
+            color: scheme.surface.withValues(
+              alpha: highContrast ? 1 : (darkMode ? .55 : .70),
+            ),
+            gradient: highContrast
+                ? null
+                : LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Colors.white.withValues(alpha: darkMode ? .075 : .20),
+                      scheme.surface.withValues(alpha: darkMode ? .22 : .32),
+                    ],
+                  ),
+            border: Border(
+              bottom: BorderSide(
+                color: scheme.outlineVariant.withValues(
+                  alpha: highContrast ? 1 : .28,
                 ),
               ),
-            ],
-          ],
+            ),
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: Row(
+              children: [
+                Expanded(
+                  flex: compact && control != null ? 2 : 1,
+                  child: Semantics(
+                    header: true,
+                    child: DashboardReveal(
+                      key: ValueKey(title),
+                      distance: 5,
+                      duration: reduce
+                          ? Duration.zero
+                          : const Duration(milliseconds: 260),
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 0,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: scheme.onSurface,
+                              fontSize: compact ? 20 : 24,
+                              letterSpacing: -.55,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (control != null) _Clock(now: now),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (control != null) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    flex: compact ? 3 : 1,
+                    child: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: compact ? 160 : 246,
+                        ),
+                        child: control!,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+              ],
+            ),
+          ),
         ),
+      ),
+    );
+    return toolbar;
+  }
+}
+
+class _Clock extends StatelessWidget {
+  const _Clock({required this.now});
+
+  final DateTime now;
+
+  @override
+  Widget build(BuildContext context) {
+    const months = [
+      'января',
+      'февраля',
+      'марта',
+      'апреля',
+      'мая',
+      'июня',
+      'июля',
+      'августа',
+      'сентября',
+      'октября',
+      'ноября',
+      'декабря',
+    ];
+    const weekdays = [
+      'понедельник',
+      'вторник',
+      'среда',
+      'четверг',
+      'пятница',
+      'суббота',
+      'воскресенье',
+    ];
+    final time =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final colors = Theme.of(context).colorScheme;
+    return Text(
+      '${now.day} ${months[now.month - 1]}, ${weekdays[now.weekday - 1]} · $time',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: colors.onSurfaceVariant,
+        fontSize: 13,
+        fontFeatures: const [FontFeature.tabularFigures()],
       ),
     );
   }

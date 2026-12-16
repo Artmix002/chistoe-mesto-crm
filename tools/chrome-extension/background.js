@@ -170,9 +170,9 @@ const readOrder = async () => {
     // Avito alternates between placing the title and quantity on one line and
     // splitting them over several nodes. Capture the block after "Заказ".
     const match = body.match(
-      /(?:^|\n)Заказ\s*\n+([\s\S]{1,250}?)\s*\n+\d+\s*[×xх]\s*[\d\s\u00a0]+₽/m,
+      /(?:^|\n)Заказ\s*\n+([\s\S]{1,250}?)\s*\n+(\d+)\s*[×xх]\s*[\d\s\u00a0]+₽/m,
     ) || body.match(
-      /(?:^|\n)Заказ\s*\n?(.+?)\s+\d+\s*[×xх]\s*[\d\s\u00a0]+₽/m,
+      /(?:^|\n)Заказ\s*\n?(.+?)\s+(\d+)\s*[×xх]\s*[\d\s\u00a0]+₽/m,
     );
     if (match) {
       const barcode = (body.match(/Назовите (?:номер заказа|этот номер):\s*([\d\s]+)/i) || [])[1] || '';
@@ -187,6 +187,7 @@ const readOrder = async () => {
       const productTitle = match[1].split('\n').map((line) => line.trim()).filter(Boolean).join(' ');
       if (productTitle) return {
         productTitle,
+        quantity: Number(match[2]),
         barcode: barcode.replace(/\s+/g, ''),
         pvz: pvz.replace(/\s+/g, ' ').trim(),
         shippingService: deliveryService(body),
@@ -206,6 +207,7 @@ const openListingFromCurrentOrder = (details) => {
   current.order.barcode = details.barcode || '';
   current.order.pvz = details.pvz || '';
   current.order.shippingService = details.shippingService || '';
+  if (Number.isInteger(details.quantity) && details.quantity > 0) current.order.quantity = details.quantity;
   chrome.scripting.executeScript({
     target: {tabId: current.orderTabId},
     func: findOrderProductPoint,

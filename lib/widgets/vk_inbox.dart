@@ -1,3 +1,4 @@
+import 'glass_popup.dart';
 import 'package:flutter/material.dart';
 
 class VkInbox extends StatelessWidget {
@@ -287,7 +288,7 @@ class VkInbox extends StatelessWidget {
         const SizedBox(height: 8),
         Row(
           children: [
-            PopupMenuButton<String>(
+            DashboardGlassMenu<String>(
               tooltip: 'Быстрый ответ',
               icon: const Icon(Icons.flash_on_outlined),
               onSelected: (value) => replyController.text = value,

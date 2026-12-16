@@ -1,3 +1,4 @@
+import 'glass_popup.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -500,7 +501,7 @@ class _OrdersViewState extends State<OrdersView> {
               ),
             ),
             const SizedBox(width: 8),
-            PopupMenuButton<String>(
+            DashboardGlassMenu<String>(
               tooltip: 'Сортировка',
               icon: const Icon(Icons.sort),
               initialValue: sort,
@@ -656,26 +657,12 @@ class _OrdersViewState extends State<OrdersView> {
                       spacing: 12,
                       runSpacing: 4,
                       children: [
-                        InkWell(
-                          borderRadius: BorderRadius.circular(6),
-                          onTap: widget.onLinkProduct == null
-                              ? null
-                              : () async {
-                                  await widget.onLinkProduct!(order);
-                                  if (mounted) setState(() {});
-                                },
-                          child: _meta(
-                            order.article.isEmpty
-                                ? Icons.link_off
-                                : Icons.qr_code_2,
-                            order.article.isEmpty
-                                ? 'не связан — выбрать товар'
-                                : 'арт. ${order.article}',
-                            order.article.isEmpty
-                                ? const Color(0xFFB45309)
-                                : muted,
+                        if (order.article.isNotEmpty)
+                          _meta(
+                            Icons.qr_code_2,
+                            'арт. ${order.article}',
+                            muted,
                           ),
-                        ),
                         if (order.customer.isNotEmpty)
                           _meta(Icons.person_outline, order.customer, muted),
                         if (order.phone.isNotEmpty)

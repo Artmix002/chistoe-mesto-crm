@@ -5,10 +5,6 @@ class AppConfig {
     'CRM_SERVER_URL',
     defaultValue: 'https://168.113.189.186.nip.io',
   );
-  static const sheetId = String.fromEnvironment(
-    'CRM_SHEET_ID',
-    defaultValue: '',
-  );
   static const googleClientId = String.fromEnvironment('GOOGLE_CLIENT_ID');
 
   /// OAuth client ID is public configuration, but it must be present in the

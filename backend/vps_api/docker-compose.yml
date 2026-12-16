@@ -1,0 +1,47 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: crm
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [crm_db:/var/lib/postgresql/data]
+  api:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://crm:${POSTGRES_PASSWORD}@db:5432/crm
+      CRM_OWNER_PIN: ${CRM_OWNER_PIN}
+      CRM_OWNER_NAME: ${CRM_OWNER_NAME:-Владелец}
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [db]
+    volumes:
+      - crm_media:/data/media
+      - crm_content_media:/data/content-media
+      - crm_avito:/data/avito
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      CRM_DOMAIN: ${CRM_DOMAIN:?set CRM_DOMAIN in .env}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      - crm_media:/srv/media:ro
+      - ./updates:/srv/updates:ro
+    depends_on: [api]
+volumes:
+  crm_db:
+  caddy_data:
+  caddy_config:
+  crm_media:
+  crm_content_media:
+  crm_avito:

@@ -1,19 +1,29 @@
 import 'package:flutter/material.dart';
 
+import '../calendar_logic.dart' show currentMonthPeriod;
+import 'dashboard_glass.dart';
+import 'finance_design.dart';
+import 'glass_popup.dart';
+
 /// Экран финансовых данных. Бизнес-состояние передаёт dashboard, а этот
 /// компонент отвечает только за адаптивную компоновку и выбор фильтров.
 class AccountingPage extends StatelessWidget {
   const AccountingPage({
     super.key,
     required this.lastSheetsSync,
+    this.sourceStatuses,
     required this.sheetsOfflineMode,
     required this.loading,
     required this.canEditFinance,
     required this.onSync,
     required this.onClosePeriod,
+    this.onOpenBusinessAccount,
     required this.from,
     required this.to,
     required this.onPeriodChanged,
+    this.currentMonth = false,
+    this.onCurrentMonth,
+    this.sourceMessage,
     required this.categoryFilter,
     required this.categories,
     required this.onCategoryChanged,
@@ -28,14 +38,19 @@ class AccountingPage extends StatelessWidget {
   });
 
   final DateTime? lastSheetsSync;
+  final List<String>? sourceStatuses;
   final bool sheetsOfflineMode;
   final bool loading;
   final bool canEditFinance;
   final Future<void> Function() onSync;
   final Future<void> Function() onClosePeriod;
+  final Future<void> Function()? onOpenBusinessAccount;
   final DateTime? from;
   final DateTime? to;
   final ValueChanged<DateTimeRange?> onPeriodChanged;
+  final bool currentMonth;
+  final VoidCallback? onCurrentMonth;
+  final String? sourceMessage;
   final String categoryFilter;
   final List<String> categories;
   final ValueChanged<String> onCategoryChanged;
@@ -49,262 +64,211 @@ class AccountingPage extends StatelessWidget {
   final String? closedPeriodSummary;
 
   String get _syncDescription {
-    if (lastSheetsSync == null) return 'Данные загружаются из Google Таблицы';
+    if (lastSheetsSync == null) return 'Данные хранятся на CRM-сервере';
     final time = lastSheetsSync!;
-    return 'Данные загружаются из Google Таблицы • обновлено '
+    return 'Данные хранятся на CRM-сервере • обновлено '
         '${time.day.toString().padLeft(2, '0')}.${time.month.toString().padLeft(2, '0')} '
         '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
   }
 
   @override
   Widget build(BuildContext context) {
-    final muted = Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xFFB2B8C2)
-        : const Color(0xFF626975);
+    final colors = Theme.of(context).colorScheme;
+    final muted = colors.onSurfaceVariant;
     final showSheetError =
         sheetError != null &&
-        !(sheetsOfflineMode &&
-            sheetError!.startsWith('Google Sheets недоступна'));
+        !(sheetsOfflineMode && sheetError!.startsWith('CRM-сервер недоступен'));
+    final periodLabel = currentMonth
+        ? currentMonthPeriod
+        : from == null || to == null
+        ? 'За всё время'
+        : '${from!.day.toString().padLeft(2, '0')}.${from!.month.toString().padLeft(2, '0')} – ${to!.day.toString().padLeft(2, '0')}.${to!.month.toString().padLeft(2, '0')}';
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(_syncDescription, style: TextStyle(color: muted, fontSize: 14)),
-        const SizedBox(height: 20),
-        if (sheetsOfflineMode)
-          Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(bottom: 12),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.orange.withValues(alpha: .12),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Text(
-              'Google Sheets недоступна. Показаны последние сохранённые финансовые данные; локальные операции не потеряны.',
-            ),
-          ),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxWidth < 600;
-            Future<void> selectPeriod() async {
-              final picked = await showDateRangePicker(
-                context: context,
-                firstDate: DateTime(2020),
-                lastDate: DateTime(2100),
-                initialDateRange: from == null || to == null
-                    ? null
-                    : DateTimeRange(start: from!, end: to!),
-              );
-              if (picked != null) onPeriodChanged(picked);
-            }
-
-            if (compact) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ElevatedButton.icon(
-                    onPressed: loading ? null : () => onSync(),
-                    icon: loading
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.sync),
-                    label: Text(
-                      loading ? 'Синхронизация…' : 'Синхронизировать',
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Builder(
+              builder: (anchor) => DashboardPressMotion(
+                builder: (states) => OutlinedButton.icon(
+                  statesController: states,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: colors.onSurface,
+                    backgroundColor: colors.onSurface.withValues(alpha: .05),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(44),
+                    side: BorderSide(
+                      color: colors.onSurface.withValues(alpha: .18),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: canEditFinance ? () => onClosePeriod() : null,
-                    icon: const Icon(Icons.lock_clock_outlined),
-                    label: const Text('Закрыть период'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(42),
-                    ),
+                  icon: Icon(
+                    Icons.date_range_rounded,
+                    size: 19,
+                    color: colors.primary,
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: selectPeriod,
-                          icon: const Icon(Icons.date_range),
-                          label: Text(
-                            from == null
-                                ? 'Период'
-                                : '${from!.day}.${from!.month} – ${to!.day}.${to!.month}',
-                          ),
+                  label: Text(periodLabel),
+                  onPressed: () async {
+                    final choice = await showGlassPopup<String>(
+                      anchor,
+                      title: 'Период',
+                      options: const [
+                        GlassPopupOption(
+                          'month',
+                          currentMonthPeriod,
+                          icon: Icons.today_rounded,
                         ),
-                      ),
-                      if (from != null) ...[
-                        const SizedBox(width: 4),
-                        IconButton(
-                          tooltip: 'Сбросить период',
-                          onPressed: () => onPeriodChanged(null),
-                          icon: const Icon(Icons.close),
+                        GlassPopupOption(
+                          'all',
+                          'За всё время',
+                          icon: Icons.all_inclusive_rounded,
+                        ),
+                        GlassPopupOption(
+                          'range',
+                          'Другой период',
+                          icon: Icons.date_range_rounded,
                         ),
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: categoryFilter,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Категория',
-                            isDense: true,
-                          ),
-                          items: [
-                            const DropdownMenuItem(
-                              value: 'Все категории',
-                              child: Text('Все категории'),
-                            ),
-                            ...categories.map(
-                              (category) => DropdownMenuItem(
-                                value: category,
-                                child: Text(category),
-                              ),
-                            ),
-                          ],
-                          onChanged: (value) =>
-                              onCategoryChanged(value ?? 'Все категории'),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      IconButton(
-                        tooltip: 'Категории',
-                        onPressed: canEditFinance
-                            ? () => onManageCategories()
-                            : null,
-                        icon: const Icon(Icons.category_outlined),
-                      ),
-                    ],
-                  ),
+                    );
+                    if (!anchor.mounted || choice == null) return;
+                    if (choice == 'month') {
+                      onCurrentMonth?.call();
+                    } else if (choice == 'all') {
+                      onPeriodChanged(null);
+                    } else {
+                      final picked = await showDateRangePicker(
+                        context: anchor,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2100),
+                        initialDateRange:
+                            from == null ||
+                                to == null ||
+                                from!.year < 2020 ||
+                                to!.year > 2100
+                            ? null
+                            : DateTimeRange(start: from!, end: to!),
+                      );
+                      if (picked != null && anchor.mounted) {
+                        onPeriodChanged(picked);
+                      }
+                    }
+                  },
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 205,
+              child: GlassSelectField<String>(
+                label: 'Категория операций',
+                value: categoryFilter,
+                options: [
+                  const GlassPopupOption('Все категории', 'Все категории'),
+                  for (final category in categories)
+                    if (category != 'Все категории')
+                      GlassPopupOption(category, category),
                 ],
-              );
-            }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    ElevatedButton.icon(
-                      onPressed: loading ? null : () => onSync(),
-                      icon: const Icon(Icons.sync),
-                      label: const Text('Синхронизировать'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: canEditFinance ? () => onClosePeriod() : null,
-                      icon: const Icon(Icons.lock_clock_outlined),
-                      label: const Text('Закрыть период'),
-                    ),
-                    if (loading)
-                      const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: selectPeriod,
-                      icon: const Icon(Icons.date_range),
-                      label: Text(
-                        from == null
-                            ? 'Период'
-                            : '${from!.day}.${from!.month} – ${to!.day}.${to!.month}',
-                      ),
-                    ),
-                    if (from != null)
-                      TextButton(
-                        onPressed: () => onPeriodChanged(null),
-                        child: const Text('Сбросить'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    DropdownButton<String>(
-                      value: categoryFilter,
-                      items: [
-                        const DropdownMenuItem(
-                          value: 'Все категории',
-                          child: Text('Все категории'),
-                        ),
-                        ...categories.map(
-                          (category) => DropdownMenuItem(
-                            value: category,
-                            child: Text(category),
-                          ),
-                        ),
-                      ],
-                      onChanged: (value) =>
-                          onCategoryChanged(value ?? 'Все категории'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: canEditFinance
-                          ? () => onManageCategories()
-                          : null,
-                      icon: const Icon(Icons.category_outlined),
-                      label: const Text('Категории'),
-                    ),
-                  ],
-                ),
-              ],
-            );
-          },
-        ),
-        const SizedBox(height: 20),
-        if (showSheetError)
-          Text(
-            sheetError!,
-            style: TextStyle(
-              color: sheetsOfflineMode ? Colors.orange : Colors.red,
+                onChanged: onCategoryChanged,
+              ),
             ),
-          ),
-        const SizedBox(height: 18),
-        intelligenceDashboard,
-        const SizedBox(height: 18),
-        Text(
-          'Детализация источников',
-          style: Theme.of(
-            context,
-          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+            IconButton(
+              tooltip: 'Управление категориями',
+              onPressed: canEditFinance ? onManageCategories : null,
+              icon: const Icon(Icons.category_outlined, size: 20),
+            ),
+            DashboardPressMotion(
+              builder: (states) => OutlinedButton.icon(
+                statesController: states,
+                onPressed: loading ? null : onSync,
+                icon: loading
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync_rounded, size: 18),
+                label: Text(loading ? 'Синхронизация…' : 'Обновить'),
+              ),
+            ),
+            if (onOpenBusinessAccount != null)
+              DashboardPressMotion(
+                builder: (states) => OutlinedButton.icon(
+                  statesController: states,
+                  onPressed: onOpenBusinessAccount,
+                  icon: const Icon(
+                    Icons.account_balance_wallet_outlined,
+                    size: 18,
+                  ),
+                  label: const Text('Бизнес-счёт'),
+                ),
+              ),
+            DashboardPressMotion(
+              builder: (states) => OutlinedButton.icon(
+                statesController: states,
+                onPressed: canEditFinance ? onClosePeriod : null,
+                icon: const Icon(Icons.lock_clock_outlined, size: 18),
+                label: const Text('Закрыть период'),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 8),
-        if (!loading && hasRows && table != null) table!,
-        if (!loading && !hasRows)
-          const Padding(
-            padding: EdgeInsets.only(top: 30),
-            child: Text('Нажмите «Синхронизировать», чтобы загрузить данные.'),
+        if (showSheetError || sheetsOfflineMode) ...[
+          const SizedBox(height: 8),
+          Text(
+            showSheetError
+                ? sheetError!
+                : 'Показаны сохранённые данные. Источник недоступен.',
+            style: TextStyle(color: colors.error),
           ),
-        localOperations,
-        const SizedBox(height: 12),
-        reconciliationReport,
+        ],
+        const SizedBox(height: 20),
+        DashboardReveal(distance: 10, child: intelligenceDashboard),
+        const SizedBox(height: 18),
+        FinanceDetailSection(
+          title: 'Операции бизнес-счёта',
+          subtitle: 'Списания и пополнения по выбранной категории',
+          icon: Icons.account_balance_wallet_outlined,
+          child: localOperations,
+        ),
+        FinanceDetailSection(
+          title: 'Финансовая история',
+          subtitle: 'Архив и состояние синхронизации',
+          icon: Icons.table_view_outlined,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final status in sourceStatuses ?? [_syncDescription])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    status,
+                    style: TextStyle(color: muted, fontSize: 12),
+                  ),
+                ),
+              if (!loading && sourceMessage != null)
+                Text(sourceMessage!, style: TextStyle(color: muted)),
+              if (!loading && hasRows && table != null) table!,
+              if (!loading && !hasRows)
+                Text(
+                  'Исходные строки пока отсутствуют.',
+                  style: TextStyle(color: muted),
+                ),
+            ],
+          ),
+        ),
+        FinanceDetailSection(
+          title: 'Сверка источников',
+          icon: Icons.fact_check_outlined,
+          child: reconciliationReport,
+        ),
         if (closedPeriodSummary != null)
           Padding(
-            padding: const EdgeInsets.only(top: 18),
+            padding: const EdgeInsets.only(top: 14),
             child: Text(
               closedPeriodSummary!,
               style: TextStyle(color: muted, fontSize: 12),

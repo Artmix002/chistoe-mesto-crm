@@ -1,3 +1,4 @@
+import 'dashboard_dialog.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -48,7 +49,7 @@ class _QuickRepliesDialogState extends State<QuickRepliesDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => DashboardAlertDialog(
     title: const Text('Шаблоны ответов'),
     content: SizedBox(
       width: 520,

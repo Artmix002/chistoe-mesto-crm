@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../deal_logic.dart';
+import '../finance.dart' show formatRubles;
+import 'deals_design.dart';
 
 /// Постраничная таблица сделок, сгруппированных по дате оказания услуги.
 class DealsGroupedTable extends StatelessWidget {
@@ -33,6 +35,8 @@ class DealsGroupedTable extends StatelessWidget {
   final ValueChanged<int> onPageChanged;
   final ValueChanged<List<String>> onOpenDeal;
 
+  static const _moneyColumns = {5, 6, 7, 9, 11, 12, 13, 14, 15};
+
   double _sum(List<List<String>> rows, int column) => rows.fold<double>(
     0,
     (sum, row) =>
@@ -41,8 +45,7 @@ class DealsGroupedTable extends StatelessWidget {
 
   String _cellText(List<String> row, int index) {
     final value = index < row.length ? row[index] : '';
-    const moneyColumns = {5, 6, 7, 9, 11, 12, 13, 14, 15};
-    return moneyColumns.contains(index)
+    return _moneyColumns.contains(index)
         ? formatDealNumber(parseLocalizedNumber(value))
         : value;
   }
@@ -65,28 +68,75 @@ class DealsGroupedTable extends StatelessWidget {
           Container(
             margin: const EdgeInsets.only(bottom: 14),
             decoration: BoxDecoration(
-              color: scheme.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: scheme.outlineVariant),
+              color: scheme.onSurface.withValues(alpha: .035),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: scheme.onSurface.withValues(alpha: .13),
+              ),
             ),
             child: ExpansionTile(
+              key: PageStorageKey('deals-${entry.key}'),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              tilePadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 3,
+              ),
+              childrenPadding: const EdgeInsets.only(bottom: 8),
               title: Text(
                 '${entry.key}  ${weekdayForDate(entry.key)}  •  Услуг: ${entry.value.length}',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
-              subtitle: Text(
-                'Выручка: ${_sum(entry.value, 5).toStringAsFixed(0)} ₽  |  '
-                'Бизнес-счёт: ${_sum(entry.value, 11).toStringAsFixed(0)} ₽  |  '
-                'Работнику: ${_sum(entry.value, 9).toStringAsFixed(0)} ₽  |  '
-                'Артём: ${_sum(entry.value, 14).toStringAsFixed(0)} ₽  |  '
-                'Дмитрий: ${_sum(entry.value, 13).toStringAsFixed(0)} ₽',
-                style: TextStyle(color: muted),
+              subtitle: Padding(
+                padding: const EdgeInsets.only(top: 4, bottom: 4),
+                child: Wrap(
+                  spacing: 16,
+                  runSpacing: 4,
+                  children: [
+                    for (final (label, column) in const [
+                      ('Выручка', 5),
+                      ('Бизнес-счёт', 11),
+                      ('Работнику', 9),
+                      ('Артём', 14),
+                      ('Дмитрий', 13),
+                    ])
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(text: '$label '),
+                            TextSpan(
+                              text: formatRubles(_sum(entry.value, column)),
+                              style: TextStyle(
+                                color: scheme.onSurface,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        style: TextStyle(color: muted, fontSize: 12),
+                      ),
+                  ],
+                ),
               ),
               children: [
                 SingleChildScrollView(
+                  key: PageStorageKey('deals-table-${entry.key}'),
+                  primary: false,
                   scrollDirection: Axis.horizontal,
                   child: DataTable(
-                    border: TableBorder.all(color: scheme.outlineVariant),
+                    border: TableBorder(
+                      horizontalInside: BorderSide(
+                        color: scheme.outlineVariant,
+                      ),
+                    ),
+                    headingRowHeight: 40,
+                    headingRowColor: WidgetStatePropertyAll(
+                      scheme.onSurface.withValues(alpha: .05),
+                    ),
+                    columnSpacing: 20,
                     columns: [
                       for (var index = 0; index < headers.length; index++)
                         if (visibleColumns.contains(index))
@@ -95,7 +145,11 @@ class DealsGroupedTable extends StatelessWidget {
                               width: columnWidths[index] ?? defaultColumnWidth,
                               child: Text(
                                 headers[index],
-                                textAlign: TextAlign.center,
+                                textAlign: _moneyColumns.contains(index)
+                                    ? TextAlign.end
+                                    : TextAlign.start,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           ),
@@ -111,12 +165,30 @@ class DealsGroupedTable extends StatelessWidget {
                                     width:
                                         columnWidths[index] ??
                                         defaultColumnWidth,
-                                    child: Text(
-                                      _cellText(row, index),
-                                      textAlign: TextAlign.center,
-                                      softWrap: wrapText,
-                                      maxLines: wrapText ? 4 : null,
-                                    ),
+                                    child:
+                                        index == 16 &&
+                                            (row.length > index &&
+                                                row[index].isNotEmpty)
+                                        ? Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: DealStatusBadge(row[index]),
+                                          )
+                                        : Text(
+                                            _cellText(row, index),
+                                            textAlign:
+                                                _moneyColumns.contains(index)
+                                                ? TextAlign.end
+                                                : TextAlign.start,
+                                            style: _moneyColumns.contains(index)
+                                                ? const TextStyle(
+                                                    fontFeatures: [
+                                                      FontFeature.tabularFigures(),
+                                                    ],
+                                                  )
+                                                : null,
+                                            softWrap: wrapText,
+                                            maxLines: wrapText ? 4 : null,
+                                          ),
                                   ),
                                   onTap: canEdit ? () => onOpenDeal(row) : null,
                                 ),

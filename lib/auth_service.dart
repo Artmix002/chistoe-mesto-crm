@@ -21,6 +21,7 @@ class CrmUser {
     required this.name,
     required this.role,
     required this.active,
+    this.payoutPercent,
     Map<String, String>? permissions,
   }) : permissions = Map<String, String>.from(
          permissions ?? defaultPermissionsForRole(role),
@@ -30,6 +31,7 @@ class CrmUser {
   String name;
   String role;
   bool active;
+  double? payoutPercent;
   Map<String, String> permissions;
 
   AccessControl get access => AccessControl(permissions);
@@ -39,6 +41,7 @@ class CrmUser {
     'name': name,
     'role': role,
     'active': active,
+    'payoutPercent': payoutPercent,
     'permissions': permissions,
     if (pin != null && pin.isNotEmpty) 'pin': pin,
   };
@@ -48,6 +51,7 @@ class CrmUser {
     name: '${json['name'] ?? ''}',
     role: '${json['role'] ?? 'Сотрудник'}',
     active: json['active'] != false,
+    payoutPercent: (json['payoutPercent'] as num?)?.toDouble(),
     permissions: json['permissions'] is Map
         ? (json['permissions'] as Map).map(
             (key, value) => MapEntry(key.toString(), value.toString()),
@@ -183,6 +187,18 @@ class CrmAuthService {
   Future<void> logout(String sessionToken) =>
       _call('logout', sessionToken: sessionToken);
 
+  Future<void> changeOwnPin(
+    String sessionToken, {
+    required String currentPin,
+    required String newPin,
+  }) async {
+    await _call(
+      'changeOwnPin',
+      sessionToken: sessionToken,
+      payload: {'currentPin': currentPin, 'newPin': newPin},
+    );
+  }
+
   Future<List<CrmUser>> saveUser(
     String sessionToken,
     CrmUser user, {
@@ -238,16 +254,6 @@ class CrmAuthService {
     payload: {'configuration': configuration},
   );
 
-  Future<Map<String, dynamic>> importSheets(
-    String sessionToken,
-    Map<String, dynamic> sheets,
-  ) => _call(
-    'importSheets',
-    sessionToken: sessionToken,
-    payload: {'sheets': sheets},
-    timeout: const Duration(minutes: 2),
-  );
-
   Future<String> uploadPhoto(String sessionToken, List<int> bytes) async {
     final response = await _call(
       'uploadPhoto',
@@ -262,11 +268,44 @@ class CrmAuthService {
     return url;
   }
 
+  Future<Uri> uploadContentPhoto(String sessionToken, List<int> bytes) async {
+    final response = await _call(
+      'uploadContentPhoto',
+      sessionToken: sessionToken,
+      payload: {'dataBase64': base64Encode(bytes)},
+      timeout: const Duration(seconds: 60),
+    );
+    final path = response['url']?.toString() ?? '';
+    if (!RegExp(r'^/content-media/[a-f0-9]{32}\.jpg$').hasMatch(path)) {
+      throw const CrmAuthException('Сервер не вернул адрес фото.');
+    }
+    return endpoint.resolve(path);
+  }
+
   /// Список SKU, которые реально попадают в фид автозагрузки Авито.
   Future<Map<String, dynamic>> avitoFeedSkus(String sessionToken) => _call(
     'avitoFeedSkus',
     sessionToken: sessionToken,
     timeout: const Duration(seconds: 20),
+  );
+
+  Future<Map<String, dynamic>> avitoSyncStatus(String sessionToken) =>
+      _call('avitoSyncStatus', sessionToken: sessionToken);
+
+  Future<Map<String, dynamic>> avitoSyncConfigure(
+    String sessionToken, {
+    required String clientId,
+    required String clientSecret,
+    required String userId,
+  }) => _call(
+    'avitoSyncConfigure',
+    sessionToken: sessionToken,
+    payload: {
+      'clientId': clientId,
+      'clientSecret': clientSecret,
+      'userId': userId,
+    },
+    timeout: const Duration(seconds: 90),
   );
 
   /// Полное обновление справочника категорий (дерево + поля).

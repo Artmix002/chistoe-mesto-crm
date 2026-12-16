@@ -1,3 +1,4 @@
+import 'widgets/dashboard_dialog.dart';
 import 'package:barcode_widget/barcode_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -74,7 +75,8 @@ class _OrderLabelsDialogState extends State<_OrderLabelsDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => DashboardAlertDialog(
+    width: 620,
     title: Text(widget.title),
     content: SizedBox(
       width: 580,

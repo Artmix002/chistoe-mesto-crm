@@ -1,3 +1,4 @@
+import 'dashboard_dialog.dart';
 import 'package:flutter/material.dart';
 
 import '../models.dart';
@@ -39,7 +40,7 @@ class ClientDetailDialog extends StatelessWidget {
   final VoidCallback? onEdit;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => DashboardAlertDialog(
     title: Text(client.name),
     content: SizedBox(
       width: 560,

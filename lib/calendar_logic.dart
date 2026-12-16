@@ -1,3 +1,11 @@
+import 'dart:convert';
+
+const currentMonthPeriod = 'Текущий месяц';
+
+({DateTime start, DateTime end}) calendarMonth(DateTime date) => (
+  start: DateTime(date.year, date.month),
+  end: DateTime(date.year, date.month + 1, 0),
+);
 bool intervalsOverlap(
   DateTime start,
   DateTime end,
@@ -131,6 +139,25 @@ CalendarConflictKind? findCalendarResourceConflict(
   String performer = '',
   String vehicleId = '',
   String vehicle = '',
+}) => calendarResourceConflict(
+  events,
+  start,
+  end,
+  ignoreId: ignoreId,
+  performer: performer,
+  vehicleId: vehicleId,
+  vehicle: vehicle,
+)?.kind;
+
+({CalendarConflictKind kind, DateTime start, DateTime end})?
+calendarResourceConflict(
+  Iterable<Map<String, dynamic>> events,
+  DateTime start,
+  DateTime end, {
+  String? ignoreId,
+  String performer = '',
+  String vehicleId = '',
+  String vehicle = '',
 }) {
   final candidatePerformers = _resourceNames(performer);
   final candidateVehicleId = vehicleId.trim();
@@ -162,20 +189,36 @@ CalendarConflictKind? findCalendarResourceConflict(
         eventVehicleId.isNotEmpty ||
         eventVehicle.isNotEmpty;
     if (!hasCandidateResource || !hasEventResource) {
-      return CalendarConflictKind.time;
+      return (
+        kind: CalendarConflictKind.time,
+        start: otherStart,
+        end: otherEnd,
+      );
     }
     if (candidatePerformers.intersection(eventPerformers).isNotEmpty) {
-      return CalendarConflictKind.performer;
+      return (
+        kind: CalendarConflictKind.performer,
+        start: otherStart,
+        end: otherEnd,
+      );
     }
     if (candidateVehicleId.isNotEmpty &&
         eventVehicleId.isNotEmpty &&
         candidateVehicleId == eventVehicleId) {
-      return CalendarConflictKind.vehicle;
+      return (
+        kind: CalendarConflictKind.vehicle,
+        start: otherStart,
+        end: otherEnd,
+      );
     }
     if (candidateVehicle.isNotEmpty &&
         eventVehicleId.isEmpty &&
         candidateVehicle == eventVehicle) {
-      return CalendarConflictKind.vehicle;
+      return (
+        kind: CalendarConflictKind.vehicle,
+        start: otherStart,
+        end: otherEnd,
+      );
     }
   }
   return null;
@@ -192,3 +235,45 @@ String _resourceValue(String value) =>
 
 String moscowIso(DateTime value) =>
     '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}T${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}:00';
+
+/// Returns the booked line items, including old entries with only a summary.
+List<Map<String, String>> bookingLineItems(Map<String, dynamic>? event) {
+  final fields =
+      ((event?['extendedProperties'] as Map?)?['private'] as Map?) ?? const {};
+  final items = fields['items'];
+  if (items is String) {
+    try {
+      final decoded = jsonDecode(items);
+      if (decoded is List &&
+          decoded.isNotEmpty &&
+          decoded.every((item) => item is Map)) {
+        return [
+          for (final item in decoded.cast<Map>())
+            {
+              'type': item['type'] == 'Товар' ? 'Товар' : 'Услуга',
+              'name': item['name']?.toString() ?? '',
+              'price': item['price']?.toString() ?? '',
+            },
+        ];
+      }
+    } on FormatException {
+      // Older records may only have a combined description.
+    }
+  }
+  final names = (fields['service'] ?? event?['summary'] ?? '').toString().split(
+    ' + ',
+  );
+  return [
+    for (final item in names)
+      {
+        'type':
+            item.startsWith('Товар: ') ||
+                (!item.startsWith('Услуга: ') &&
+                    fields['bookingType'] == 'Товар')
+            ? 'Товар'
+            : 'Услуга',
+        'name': item.replaceFirst(RegExp(r'^(?:Услуга|Товар): '), ''),
+        'price': names.length == 1 ? fields['cost']?.toString() ?? '' : '',
+      },
+  ];
+}

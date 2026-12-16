@@ -2,7 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../calendar_logic.dart' show calendarMonth, currentMonthPeriod;
 import '../models.dart';
+import '../product_sale_logic.dart';
 
 Future<void> showProductAccounting(
   BuildContext context, {
@@ -37,18 +39,28 @@ class _ProductFinanceDashboard extends StatefulWidget {
 }
 
 class _ProductFinanceDashboardState extends State<_ProductFinanceDashboard> {
-  String _period = 'Все время';
+  String _period = currentMonthPeriod;
   String _deliveryId = '';
   DateTimeRange? _custom;
+
+  DateTimeRange get _currentMonth {
+    final month = calendarMonth(DateTime.now());
+    return DateTimeRange(start: month.start, end: month.end);
+  }
 
   Future<void> _selectRange() async {
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
       lastDate: DateTime(2100),
-      initialDateRange: _custom,
+      initialDateRange: _custom ?? _currentMonth,
     );
-    if (picked != null && mounted) setState(() => _custom = picked);
+    if (picked != null && mounted) {
+      setState(() {
+        _period = 'Диапазон';
+        _custom = picked;
+      });
+    }
   }
 
   @override
@@ -72,7 +84,10 @@ class _ProductFinanceDashboardState extends State<_ProductFinanceDashboard> {
           deliveryId: _deliveryId,
           deliveries: widget.deliveries,
           custom: _custom,
-          onPeriod: (value) => setState(() => _period = value),
+          onPeriod: (value) => setState(() {
+            _period = value;
+            _custom = null;
+          }),
           onDelivery: (value) => setState(() => _deliveryId = value),
           onCustom: _selectRange,
           onClose: () => Navigator.of(context).pop(),
@@ -89,12 +104,16 @@ class _ProductFinanceDashboardState extends State<_ProductFinanceDashboard> {
                   builder: (context, constraints) {
                     final wide = constraints.maxWidth >= 860;
                     final trend = _Panel(
-                      title: 'Продажи и валовая прибыль',
+                      title: 'Продажи и прибыль',
                       subtitle: 'Динамика по датам продажи',
                       icon: Icons.show_chart_rounded,
                       surface: surface,
                       border: border,
-                      child: _SalesChart(points: report.points, muted: muted),
+                      child: report.unknownCosts > 0
+                          ? Text(
+                              'Укажите закупочную стоимость для ${report.unknownCosts} продаж, чтобы рассчитать прибыль',
+                            )
+                          : _SalesChart(points: report.points, muted: muted),
                     );
                     final status = _Panel(
                       title: 'Состояние ассортимента',
@@ -264,7 +283,12 @@ class _Header extends StatelessWidget {
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final option in const ['Все время', '30 дней', '90 дней'])
+            for (final option in const [
+              currentMonthPeriod,
+              'Все время',
+              '30 дней',
+              '90 дней',
+            ])
               ChoiceChip(
                 label: Text(option),
                 selected: period == option,
@@ -383,9 +407,13 @@ class _MetricGrid extends StatelessWidget {
               color: const Color(0xFFE05263),
             ),
             (
-              title: 'Валовая прибыль',
-              value: _money(report.grossProfit),
-              detail: 'маржа ${report.margin.toStringAsFixed(1)}%',
+              title: 'Прибыль после расходов',
+              value: report.unknownCosts > 0
+                  ? 'Не рассчитана'
+                  : _money(report.grossProfit),
+              detail: report.unknownCosts > 0
+                  ? 'Не указана закупочная стоимость'
+                  : 'расходы ${_money(report.expenses)}',
               icon: Icons.trending_up_rounded,
               color: const Color(0xFF276EF1),
             ),
@@ -867,6 +895,8 @@ class _ProductFinanceReport {
   _ProductFinanceReport({
     required this.sales,
     required this.cost,
+    required this.expenses,
+    required this.unknownCosts,
     required this.inventoryCost,
     required this.inStockUnits,
     required this.inStockCount,
@@ -888,11 +918,13 @@ class _ProductFinanceReport {
       soldUnits,
       inStockUnitsByStatus;
   final int inStockCount;
+  final double expenses;
+  final int unknownCosts;
   final List<Product> sold;
   final List<_SalesPoint> points;
   final List<_DeliveryMetric> deliveries;
   final List<_ProductMove> movements;
-  double get grossProfit => sales - cost;
+  double get grossProfit => sales - cost - expenses;
   double get margin => sales == 0 ? 0 : grossProfit / sales * 100;
   factory _ProductFinanceReport.build(
     List<Product> products,
@@ -902,37 +934,66 @@ class _ProductFinanceReport {
     required DateTimeRange? custom,
   }) {
     final now = DateTime.now();
-    DateTime? from;
-    if (custom != null) {
-      from = custom.start;
-    } else if (period == '30 дней') {
-      from = now.subtract(const Duration(days: 30));
-    } else if (period == '90 дней') {
-      from = now.subtract(const Duration(days: 90));
-    }
+    final month = calendarMonth(now);
+    final from =
+        custom?.start ??
+        switch (period) {
+          currentMonthPeriod => month.start,
+          '30 дней' => now.subtract(const Duration(days: 30)),
+          '90 дней' => now.subtract(const Duration(days: 90)),
+          _ => null,
+        };
+    final through =
+        custom?.end ?? (period == currentMonthPeriod ? month.end : null);
+    final until = through == null
+        ? null
+        : DateTime(through.year, through.month, through.day + 1);
     bool chosen(Product p) => deliveryId.isEmpty || p.deliveryId == deliveryId;
-    bool inPeriod(DateTime? date) =>
-        from == null ||
-        (date != null &&
-            !date.isBefore(from) &&
-            (custom == null ||
-                !date.isAfter(custom.end.add(const Duration(days: 1)))));
+    bool inPeriod(DateTime? date) {
+      if (from == null && until == null) return true;
+      if (date == null) return false;
+      return (from == null || !date.isBefore(from)) &&
+          (until == null || date.isBefore(until));
+    }
+
     final filtered = products.where(chosen).toList();
+    final chosenSaleIds = rawProductSales(filtered).map((s) => s.id).toSet();
+    final records = productSales(products)
+        .where(
+          (s) =>
+              chosenSaleIds.contains(s.id) &&
+              inPeriod(DateTime.tryParse(s.date)),
+        )
+        .toList();
     final sold =
-        filtered
-            .where((p) => p.sold || p.status == 'sold')
-            .where((p) => inPeriod(_soldDate(p)))
+        records
+            .where((s) => !s.refunded)
+            .map(
+              (s) => Product(
+                id: s.id,
+                name: s.name,
+                sku: s.sku,
+                deliveryId: s.deliveryId,
+                sold: true,
+                status: 'sold',
+                soldAt: DateTime.tryParse(s.date)?.millisecondsSinceEpoch ?? 0,
+                quantity: s.quantity,
+                salePrice: s.unitPrice,
+                costPrice: s.unitCost,
+                sales: [s],
+              ),
+            )
             .toList()
           ..sort((a, b) => _sale(b).compareTo(_sale(a)));
     final byDate = <String, _SalesPoint>{};
-    for (final p in sold) {
-      final d = _soldDate(p);
+    for (final sale in records) {
+      final d = DateTime.tryParse(sale.date);
       final key = d == null ? 'Без даты' : _date(d);
       final old = byDate[key] ?? _SalesPoint(key, 0, 0);
       byDate[key] = _SalesPoint(
         key,
-        old.sales + _sale(p),
-        old.profit + _sale(p) - _lineCost(p),
+        old.sales + sale.revenue,
+        old.profit + (sale.profit ?? 0),
       );
     }
     final metrics = <_DeliveryMetric>[];
@@ -940,9 +1001,8 @@ class _ProductFinanceReport {
       (d) => deliveryId.isEmpty || d.id == deliveryId,
     )) {
       final ps = filtered.where((p) => p.deliveryId == d.id).toList();
-      final sale = ps
-          .where((p) => p.sold || p.status == 'sold')
-          .fold<double>(0, (s, p) => s + _sale(p));
+      final deliverySales = records.where((s) => s.deliveryId == d.id);
+      final sale = deliverySales.fold(0.0, (v, s) => v + s.revenue);
       final left = ps.where((p) => p.status == 'in_stock' && !p.sold).toList();
       final leftCost = left.fold<double>(
         0,
@@ -955,6 +1015,7 @@ class _ProductFinanceReport {
           sale,
           left.fold<double>(0, (s, p) => s + p.quantity),
           leftCost,
+          deliverySales.fold(0.0, (v, s) => v + s.expenseTotal),
         ),
       );
     }
@@ -1003,6 +1064,8 @@ class _ProductFinanceReport {
     return _ProductFinanceReport(
       sales: sold.fold<double>(0, (s, p) => s + _sale(p)),
       cost: sold.fold<double>(0, (s, p) => s + _lineCost(p)),
+      expenses: records.fold(0.0, (v, s) => v + s.expenseTotal),
+      unknownCosts: records.where((s) => s.profit == null).length,
       inventoryCost: inventory.fold<double>(
         0,
         (s, p) => s + _cost(p) * p.quantity,
@@ -1034,11 +1097,14 @@ class _DeliveryMetric {
     this.sales,
     this.leftUnits,
     this.leftCost,
+    this.expenses,
   );
   final Delivery delivery;
-  final double cost, sales, leftUnits, leftCost;
-  double get profit => sales - cost;
-  double get payback => cost <= 0 ? (sales > 0 ? 100 : 0) : sales / cost * 100;
+  final double cost, sales, leftUnits, leftCost, expenses;
+  double get profit => sales - cost - expenses;
+  double get payback => cost <= 0
+      ? (sales > expenses ? 100 : 0)
+      : (sales - expenses) / cost * 100;
 }
 
 class _ProductMove {

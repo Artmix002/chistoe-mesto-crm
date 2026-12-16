@@ -28,53 +28,28 @@ class MessagesPage extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      LayoutBuilder(
-        builder: (_, constraints) {
-          final title = Text(
-            'Сообщения',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              color: mainTextColor,
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (onRefresh != null)
+            TextButton.icon(
+              onPressed: onRefresh,
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('Обновить сообщения'),
             ),
-          );
-          final actions = Wrap(
-            spacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (onRefresh != null)
-                IconButton(
-                  tooltip: 'Обновить сообщения',
-                  onPressed: () {
-                    onRefresh!();
-                  },
-                  icon: const Icon(Icons.refresh),
-                ),
-              OutlinedButton.icon(
-                onPressed: onDiagnostics,
-                icon: const Icon(Icons.health_and_safety_outlined),
-                label: const Text('Диагностика интеграций'),
-              ),
-            ],
-          );
-          if (constraints.maxWidth < 620) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [title, const SizedBox(height: 8), actions],
-            );
-          }
-          return Row(children: [title, const Spacer(), actions]);
-        },
+          OutlinedButton.icon(
+            onPressed: onDiagnostics,
+            icon: const Icon(Icons.health_and_safety_outlined, size: 18),
+            label: const Text('Диагностика интеграций'),
+          ),
+        ],
       ),
-      const SizedBox(height: 6),
-      Text(
-        'Все обращения клиентов в одном окне.',
-        style: TextStyle(color: mutedTextColor),
-      ),
-      const SizedBox(height: 10),
+      const SizedBox(height: 12),
       if (pendingCount > 0)
         Container(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: Colors.orange.withValues(alpha: .12),
             borderRadius: BorderRadius.circular(8),
@@ -110,7 +85,7 @@ class MessagesPage extends StatelessWidget {
       const SizedBox(height: 16),
       ...sections,
       if (connectionCards.isNotEmpty) ...[
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         Wrap(spacing: 16, runSpacing: 16, children: connectionCards),
       ],
     ],

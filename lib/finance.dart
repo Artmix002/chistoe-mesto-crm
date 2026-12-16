@@ -1,6 +1,18 @@
 import 'models.dart';
 import 'deal_logic.dart';
 
+/// Formats whole-ruble amounts for reports without changing the source values.
+String formatRubles(num value) {
+  if (!value.isFinite) return '—';
+  final rounded = value.round();
+  final digits = rounded.abs().toString();
+  final amount = digits.replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+(?!\d))'),
+    (_) => ' ',
+  );
+  return '${rounded < 0 ? '-' : ''}$amount ₽';
+}
+
 class FinancialSnapshot {
   const FinancialSnapshot({
     required this.revenue,
@@ -20,7 +32,7 @@ class FinancialSnapshot {
   double get profit => revenue - expenses;
   double get margin => revenue == 0 ? 0 : profit / revenue * 100;
 
-  /// Владельцам остаётся прибыль после выплат и резерва. Значение уже
+  /// Владельцам остаётся прибыль после выплат и отчислений на бизнес-счёт. Значение уже
   /// вычисляется для каждой сделки при построении снимка.
   double get calculatedOwnerProfit => profit - workerPayout - businessReserve;
   double get effectiveOwnerProfit => ownerProfit;
@@ -78,13 +90,22 @@ class DealPerformanceReport {
 }
 
 /// Формирует повторно используемые срезы без привязки к виджетам или ячейкам
-/// таблицы. Несколько исполнителей в одной сделке получают равные доли выплаты.
+/// таблицы. Явная историческая выплата Егору сохраняется при распределении.
 DealPerformanceReport summarizeDealPerformance(Iterable<Deal> deals) {
+  final allDeals = deals.toList();
+  final namesById = <String, String>{
+    for (final deal in allDeals)
+      for (final share in deal.performerShares) share.id: share.name,
+  };
+  final idsByName = <String, Set<String>>{};
+  for (final entry in namesById.entries) {
+    idsByName.putIfAbsent(entry.value.toLowerCase(), () => {}).add(entry.key);
+  }
   final services = <String, DealPerformanceMetric>{};
   final performers = <String, DealPerformanceMetric>{};
   final days = <String, DealPerformanceMetric>{};
 
-  for (final deal in deals) {
+  for (final deal in allDeals) {
     final service = deal.service.trim().isEmpty
         ? 'Без услуги'
         : deal.service.trim();
@@ -97,16 +118,41 @@ DealPerformanceReport summarizeDealPerformance(Iterable<Deal> deals) {
       payout: deal.workerPayout,
     );
 
+    if (deal.performerShares.isNotEmpty) {
+      for (final share in deal.performerShares) {
+        final name = namesById[share.id] ?? share.name;
+        final label = (idsByName[name.toLowerCase()]?.length ?? 0) > 1
+            ? '$name · ${share.id}'
+            : name;
+        performers[label] = (performers[label] ?? const DealPerformanceMetric())
+            .add(deal, payout: share.amount);
+      }
+      continue;
+    }
     final names = deal.performers
-        .split(RegExp(r'[,;\\n/&]+'))
+        .split(RegExp(r'[,;\n/&]+'))
         .map((name) => name.trim())
         .where((name) => name.isNotEmpty)
+        .toSet()
         .toList();
     if (names.isEmpty) continue;
-    final payoutPart = deal.workerPayout / names.length;
+    final egorIndex = names.indexWhere((name) => name.toLowerCase() == 'егор');
+    final explicitEgor =
+        egorIndex >= 0 &&
+        (names.length > 1 || deal.historicalEgorPayout == deal.workerPayout) &&
+        deal.historicalEgorPayout > 0 &&
+        deal.historicalEgorPayout <= deal.workerPayout;
+    final remainingCount = names.length - (explicitEgor ? 1 : 0);
+    final payoutPart = remainingCount == 0
+        ? 0.0
+        : (deal.workerPayout - (explicitEgor ? deal.historicalEgorPayout : 0)) /
+              remainingCount;
     for (final name in names) {
+      final payout = explicitEgor && name.toLowerCase() == 'егор'
+          ? deal.historicalEgorPayout
+          : payoutPart;
       performers[name] = (performers[name] ?? const DealPerformanceMetric())
-          .add(deal, payout: payoutPart);
+          .add(deal, payout: payout);
     }
   }
   return DealPerformanceReport(
@@ -199,7 +245,7 @@ FinancialSnapshot summarizeDeals(Iterable<Deal> deals) {
 
 /// Накопительный баланс бизнес-счёта. В отличие от аналитических показателей
 /// Dashboard он намеренно не принимает фильтр периода: это остаток счёта за
-/// всё время, включая резервы со сделок и локальные пополнения/расходы.
+/// всё время, включая отчисления со сделок и локальные пополнения/расходы.
 double businessAccountBalance(
   Iterable<Deal> deals,
   Iterable<Map<String, dynamic>> transactions,
@@ -229,6 +275,25 @@ List<Map<String, dynamic>> sortBusinessTransactionsByDate(
   return sorted;
 }
 
+/// Обновляет импортированные расходы по ID и сохраняет остальные операции.
+List<Map<String, dynamic>> mergeSheetExpenses(
+  Iterable<List<String>> rows, {
+  required Iterable<Map<String, dynamic>> existing,
+}) {
+  final incoming = {
+    for (final item in importSheetExpenses(rows))
+      item['sourceId'] as String: item,
+  };
+  final result = <Map<String, dynamic>>[];
+  for (final item in existing) {
+    final update = item['source'] == 'google_sheets'
+        ? incoming.remove(item['sourceId']?.toString())
+        : null;
+    result.add(update == null ? item : {...item, ...update, 'id': item['id']});
+  }
+  return [...result, ...incoming.values];
+}
+
 /// Преобразует строки листа «Расходы» в локальные операции, не создавая дубли.
 List<Map<String, dynamic>> importSheetExpenses(
   Iterable<List<String>> rows, {
@@ -244,7 +309,13 @@ List<Map<String, dynamic>> importSheetExpenses(
     if (cells.length < 8) continue;
     final sourceId = cells[3];
     final amount = parseLocalizedNumber(cells[7]);
-    if (sourceId.isEmpty || amount <= 0 || known.contains(sourceId)) continue;
+    final isZero = RegExp(r'^0+(?:[,.]0+)?(?:\s*₽)?$').hasMatch(cells[7]);
+    if (sourceId.isEmpty ||
+        !amount.isFinite ||
+        (amount <= 0 && !isZero) ||
+        known.contains(sourceId)) {
+      continue;
+    }
     known.add(sourceId);
     result.add({
       'id': 'sheet-$sourceId',

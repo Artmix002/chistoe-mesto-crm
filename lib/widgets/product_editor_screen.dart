@@ -1,3 +1,4 @@
+import 'dashboard_dialog.dart';
 import 'dart:async';
 
 import 'package:file_selector/file_selector.dart';
@@ -92,6 +93,7 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
   late List<String> photos;
   bool uploading = false;
   bool onlyRequired = true;
+  bool avitoTab = false;
 
   static const autoFieldTags = {
     'Id',
@@ -119,7 +121,9 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
     size = TextEditingController(text: p.size);
     description = TextEditingController(text: p.description);
     quantity = TextEditingController(text: _text(p.quantity));
-    cost = TextEditingController(text: _text(p.costPrice ?? 0));
+    cost = TextEditingController(
+      text: p.unitCost == null ? '' : _text(p.unitCost!),
+    );
     marketplace = TextEditingController(text: _text(p.marketplacePrice));
     discount = TextEditingController(text: _text(p.discountPercent));
     myPrice = TextEditingController(
@@ -241,7 +245,7 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
       ..size = size.text.trim()
       ..description = description.text
       ..quantity = _num(quantity.text)
-      ..costPrice = _num(cost.text)
+      ..costPrice = cost.text.trim().isEmpty ? null : _num(cost.text)
       ..marketplacePrice = _num(marketplace.text)
       ..discountPercent = _num(discount.text)
       ..salePercent = _num(salePercent.text)
@@ -275,61 +279,29 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
   }
 
   Future<void> _trySave() async {
-    if (widget.isSkuTaken(sku.text)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Такой артикул уже используется')),
-      );
+    final qty = double.tryParse(quantity.text.trim().replaceAll(',', '.'));
+    final purchase = cost.text.trim().isEmpty
+        ? null
+        : double.tryParse(cost.text.trim().replaceAll(',', '.'));
+    final error = name.text.trim().isEmpty
+        ? 'Укажите название товара'
+        : sku.text.trim().isEmpty
+        ? 'Укажите артикул'
+        : qty == null || !qty.isFinite || qty <= 0
+        ? 'Укажите количество больше нуля'
+        : cost.text.trim().isNotEmpty &&
+              (purchase == null || !purchase.isFinite || purchase < 0)
+        ? 'Проверьте закупочную стоимость'
+        : !priceValue.isFinite || priceValue < 0
+        ? 'Проверьте цену продажи'
+        : null;
+    if (error != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
       return;
     }
-    final issues = problems;
-    if (issues.isEmpty) return _save();
-    final proceed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Товар не готов к публикации'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Можно сохранить сейчас и дозаполнить позже. '
-              'Пока этих данных нет, объявление не опубликуется на Авито:',
-              style: TextStyle(fontSize: 12),
-            ),
-            const SizedBox(height: 10),
-            for (final issue in issues)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(
-                      Icons.error_outline,
-                      size: 15,
-                      color: Color(0xFFDC2626),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(issue, style: const TextStyle(fontSize: 12)),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Вернуться'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Сохранить как есть'),
-          ),
-        ],
-      ),
-    );
-    if (proceed == true) await _save();
+    await _save();
   }
 
   Future<void> _loadCatalog() async {
@@ -338,7 +310,7 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const AlertDialog(
+      builder: (_) => const DashboardAlertDialog(
         content: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -428,12 +400,55 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
       body: Column(
         children: [
           _header(context, issues),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(
+                    value: false,
+                    label: Text('Товар'),
+                    icon: Icon(Icons.inventory_2_outlined),
+                  ),
+                  ButtonSegment(
+                    value: true,
+                    label: Text('Авито'),
+                    icon: Icon(Icons.storefront_outlined),
+                  ),
+                ],
+                selected: {avitoTab},
+                onSelectionChanged: (v) => setState(() => avitoTab = v.first),
+              ),
+            ),
+          ),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(20),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final wide = constraints.maxWidth >= 1000;
+                  if (avitoTab)
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _avitoCard(context),
+                        const SizedBox(height: 16),
+                        _paramsCard(context, wide),
+                        const SizedBox(height: 16),
+                        _card(
+                          context,
+                          child: TextField(
+                            controller: description,
+                            minLines: 3,
+                            maxLines: 8,
+                            decoration: const InputDecoration(
+                              labelText: 'Описание объявления',
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
                   final left = Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -448,13 +463,11 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
                       _priceCard(context),
                       const SizedBox(height: 16),
                       _stockCard(context),
-                      const SizedBox(height: 16),
-                      _avitoCard(context),
                     ],
                   );
                   // Параметры Авито — отдельным блоком во всю ширину,
                   // чтобы длинный список не вытягивался в одну колонку.
-                  final params = _paramsCard(context, wide);
+                  const params = SizedBox.shrink();
                   if (wide) {
                     return Column(
                       children: [
@@ -530,9 +543,11 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  ready
-                      ? 'Все данные заполнены — товар готов к публикации'
-                      : 'Не хватает данных: ${issues.length}',
+                  avitoTab
+                      ? (ready
+                            ? 'Готов к публикации'
+                            : 'Для публикации осталось заполнить: ${issues.length}')
+                      : 'Основные данные и учёт остатка',
                   style: TextStyle(
                     color: ready
                         ? const Color(0xFF86EFAC)
@@ -549,7 +564,7 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
               onPressed: () async {
                 final confirmed = await showDialog<bool>(
                   context: context,
-                  builder: (dialogContext) => AlertDialog(
+                  builder: (dialogContext) => DashboardAlertDialog(
                     title: const Text('Удалить товар?'),
                     content: Text(
                       '«${p.name}» будет удалён без возможности '
@@ -572,7 +587,7 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
                 );
                 if (confirmed == true) {
                   await widget.onDelete!(p);
-                  if (mounted) Navigator.pop(context);
+                  if (context.mounted) Navigator.pop(context);
                 }
               },
               style: TextButton.styleFrom(
@@ -801,117 +816,95 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
             ],
           ),
           const SizedBox(height: 14),
-          TextField(
-            controller: description,
-            maxLines: 5,
-            minLines: 3,
-            decoration: const InputDecoration(
-              labelText: 'Описание',
-              alignLabelWithHint: true,
-            ),
-          ),
         ],
       ),
     );
   }
 
-  Widget _priceCard(BuildContext context) {
-    return _card(
-      context,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _sectionTitle('Цена', icon: Icons.payments_outlined),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: marketplace,
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => setState(() {}),
-                  decoration: const InputDecoration(
-                    labelText: 'Цена маркетплейса, ₽',
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextField(
-                  controller: discount,
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => setState(() {}),
-                  decoration: const InputDecoration(labelText: 'Скидка, %'),
-                ),
-              ),
-            ],
+  Widget _priceCard(BuildContext context) => _card(
+    context,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionTitle('Цена и остаток', icon: Icons.payments_outlined),
+        TextField(
+          controller: myPrice,
+          keyboardType: TextInputType.number,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: 'Цена продажи, ₽',
+            hintText: '${priceValue.round()}',
+            helperText: myPrice.text.isEmpty
+                ? 'По расчёту: ${priceValue.round()} ₽'
+                : null,
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: myPrice,
-            keyboardType: TextInputType.number,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              labelText: 'Своя цена, ₽ (переопределяет расчёт)',
-              helperText: 'К публикации: ${priceValue.round()} ₽',
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: cost,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Закупочная стоимость за штуку, ₽',
+            helperText: 'Оставьте пустой, если неизвестна',
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: quantity,
+          readOnly: !widget.isNew,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: 'Количество',
+            helperText: widget.isNew
+                ? null
+                : 'Изменяется через продажу, статусы или сверку',
+          ),
+        ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text(
+            'Расчёт цены и распродажа',
+            style: TextStyle(fontSize: 13),
+          ),
+          children: [
+            TextField(
+              controller: marketplace,
+              keyboardType: TextInputType.number,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Цена маркетплейса, ₽',
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: cost,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Себестоимость, ₽',
-                  ),
-                ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: discount,
+              keyboardType: TextInputType.number,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Скидка от цены маркетплейса, %',
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextField(
-                  controller: quantity,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Количество'),
-                ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: saleBasePrice,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Старая цена для распродажи, ₽',
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            childrenPadding: EdgeInsets.zero,
-            title: const Text('Распродажа', style: TextStyle(fontSize: 13)),
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: saleBasePrice,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Старая цена, ₽',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextField(
-                      controller: salePercent,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Скидка распродажи, %',
-                      ),
-                    ),
-                  ),
-                ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: salePercent,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Скидка распродажи, %',
               ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   Widget _stockCard(BuildContext context) {
     return _card(
@@ -930,7 +923,7 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
               DropdownMenuItem(value: 'returned', child: Text('Возврат')),
               DropdownMenuItem(value: 'sold', child: Text('Продан')),
             ],
-            onChanged: (value) => setState(() => status = value ?? 'in_stock'),
+            onChanged: null,
           ),
           const SizedBox(height: 12),
           if (widget.deliveries.isNotEmpty)
@@ -1215,9 +1208,11 @@ class _ProductEditorScreenState extends State<ProductEditorScreen> {
         children: [
           Expanded(
             child: Text(
-              problems.isEmpty
-                  ? 'Готово к публикации на Авито'
-                  : problems.join(' · '),
+              avitoTab
+                  ? (problems.isEmpty
+                        ? 'Готово к публикации на Авито'
+                        : problems.join(' · '))
+                  : 'Параметры Авито можно заполнить позже',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -1352,7 +1347,7 @@ class _AvitoCategoryPickerDialogState
   @override
   Widget build(BuildContext context) {
     final searchMode = query.trim().isNotEmpty;
-    return AlertDialog(
+    return DashboardAlertDialog(
       title: const Text('Категория Авито'),
       content: SizedBox(
         width: 620,

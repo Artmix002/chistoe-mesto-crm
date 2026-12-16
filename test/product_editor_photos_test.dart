@@ -53,6 +53,8 @@ void main() {
         ),
       ),
     );
+    await tester.tap(find.text('Авито'));
+    await tester.pumpAndSettle();
     expect(find.text('Ссылки на фото'), findsNothing);
     expect(find.text('Названия фото'), findsNothing);
     expect(find.textContaining('Бренд'), findsWidgets);
@@ -101,6 +103,8 @@ void main() {
         ),
       ),
     );
+    await tester.tap(find.text('Авито'));
+    await tester.pumpAndSettle();
     await tester.tap(
       find
           .ancestor(

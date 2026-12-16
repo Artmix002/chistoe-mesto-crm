@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:crm/main.dart';
+import 'package:crm/widgets/login_screen.dart';
 import 'package:crm/models.dart';
 import 'package:crm/validation.dart';
 import 'package:crm/xlsx_export.dart';
@@ -676,60 +677,39 @@ void main() {
     expect(SheetsSchema.crmClosedPeriodColumns, contains('ownerProfit'));
   });
 
-  test('sheets repository reads through the protected endpoint', () async {
+  test('financial history is read from the authenticated CRM server', () async {
     final client = _FakeSheetApiClient(
       http.Response(
         jsonEncode({
-          'schemaVersion': SheetsSchema.version,
-          'rows': [
-            ['Дата', 'Сумма'],
-            ['31.08.2026', '1 200,50'],
-          ],
+          'history': {
+            'accounting': [
+              ['Дата', 'Сумма'],
+              ['31.08.2026', '1 200,50'],
+            ],
+            'expenses': [],
+          },
         }),
         200,
         headers: {'content-type': 'application/json; charset=utf-8'},
       ),
     );
-    final repository = SheetsRepository(
-      'sheet-id',
+    final repository = CrmRepository(
       client,
       Uri.parse('https://crm.example.com/sync'),
       'secret',
     );
-    expect(await repository.readSheet('Основное', area: 'finance'), [
+    final history = await repository.readFinancialHistory(area: 'finance');
+    expect(history['accounting'], [
       ['Дата', 'Сумма'],
       ['31.08.2026', '1 200,50'],
     ]);
     final body = jsonDecode(client.sentBody! as String) as Map;
-    expect(body['operation'], 'readSheet');
-    expect(body['sheet'], 'Основное');
+    expect(body['operation'], 'readFinancialHistory');
     expect(body['area'], 'finance');
-    expect(body['syncToken'], 'secret');
+    expect(body['sessionToken'], 'secret');
   });
 
-  test('auth service uploads sheet rows to the VPS', () async {
-    final client = _FakeApiClient(http.Response('{"ok":true}', 200));
-    final service = CrmAuthService(
-      endpoint: Uri.parse('https://crm.example.com/sync'),
-      client: client,
-    );
-    await service.importSheets('test-token', {
-      'Август': {
-        'area': 'deals',
-        'rows': [
-          ['Дата', 'Стоимость'],
-          ['31.08.2026', '15000'],
-        ],
-      },
-    });
-    final body = jsonDecode(client.sentBody! as String) as Map<String, dynamic>;
-    expect(body['operation'], 'importSheets');
-    expect(body['sessionToken'], 'test-token');
-    expect((body['sheets'] as Map)['Август']['area'], 'deals');
-    expect((body['sheets'] as Map)['Август']['rows'], hasLength(2));
-  });
-
-  test('sheets repository restores protected workspace snapshots', () async {
+  test('CRM repository restores protected workspace snapshots', () async {
     final client = _FakeSheetApiClient(
       http.Response(
         jsonEncode({
@@ -737,22 +717,17 @@ void main() {
             'clients': [
               {'id': 'client-remote', 'name': 'Maria'},
             ],
-            'manualDeals': [
-              ['01.09.2026', '', '', 'Polish'],
-            ],
           },
         }),
         200,
       ),
     );
-    final repository = SheetsRepository(
-      'sheet-id',
+    final repository = CrmRepository(
       client,
       Uri.parse('https://sync.example.test/run'),
       'secret',
     );
     final workspace = await repository.readWorkspace();
-    expect(workspace?.workspace['clients'], isA<List>());
     expect(
       (workspace?.workspace['clients'] as List).single['id'],
       'client-remote',
@@ -863,6 +838,12 @@ void main() {
     expect(plan.retainedCount, 2);
     expect(plan.retainedBytes, 8);
     expect(formatAvitoCacheSize(1024 * 1024), '1.0 МБ');
+  });
+
+  test('money in reports uses one whole-ruble format', () {
+    expect(formatRubles(1234567.8), '1 234 568 ₽');
+    expect(formatRubles(-24243), '-24 243 ₽');
+    expect(formatRubles(0), '0 ₽');
   });
 
   test('financial snapshot calculates profit and margin', () {
@@ -1179,25 +1160,17 @@ void main() {
     },
   );
 
-  test('onboarding leads to the first incomplete required connection', () {
-    expect(
-      const OnboardingProgress(
-        sheetConfigured: false,
-        calendarConfigured: false,
-        channelConfigured: false,
-      ).nextPageIndex,
-      6,
-    );
-    const onlyCalendar = OnboardingProgress(
-      sheetConfigured: true,
+  test('onboarding no longer requires a spreadsheet', () {
+    const progress = OnboardingProgress(
+      sheetConfigured: false,
       calendarConfigured: false,
       channelConfigured: false,
     );
-    expect(onlyCalendar.nextPageIndex, 3);
-    expect(onlyCalendar.isReadyToFinish, isFalse);
+    expect(progress.nextPageIndex, 3);
+    expect(progress.isReadyToFinish, isFalse);
     expect(
       const OnboardingProgress(
-        sheetConfigured: true,
+        sheetConfigured: false,
         calendarConfigured: true,
         channelConfigured: false,
       ).isReadyToFinish,
@@ -2086,6 +2059,30 @@ https://crm.example.com/sync?syncToken=query-secret''';
     );
   });
 
+  test(
+    'current calendar month includes the last day and excludes adjacent months',
+    () {
+      final today = DateTime(2028, 2, 14);
+      expect(calendarMonth(today).end, DateTime(2028, 2, 29));
+      expect(
+        matchesDealPeriod('01.02.2028', filter: currentMonthPeriod, now: today),
+        isTrue,
+      );
+      expect(
+        matchesDealPeriod('29.02.2028', filter: currentMonthPeriod, now: today),
+        isTrue,
+      );
+      expect(
+        matchesDealPeriod('31.01.2028', filter: currentMonthPeriod, now: today),
+        isFalse,
+      );
+      expect(
+        matchesDealPeriod('01.03.2028', filter: currentMonthPeriod, now: today),
+        isFalse,
+      );
+    },
+  );
+
   test('deal pagination clamps stale page after filter changes', () {
     final page = paginateDeals(['a', 'b', 'c'], requestedPage: 8, pageSize: 2);
     expect(page.page, 1);
@@ -2166,6 +2163,40 @@ https://crm.example.com/sync?syncToken=query-secret''';
     expect(imported.rows.single[0], '31.08.2026');
     expect(imported.rows.single[5], '2500');
     expect(imported.errors, ['Строка 7: не указана услуга']);
+  });
+
+  test(
+    'sheet expense corrections update one operation and keep local entries',
+    () {
+      final local = {'id': 'manual', 'amount': -300};
+      final expenses = <List<String>>[
+        ['', '', '', 'exp-1', '31.08.2026', '', 'Материалы', '1250'],
+      ];
+      final initial = mergeSheetExpenses(expenses, existing: [local]);
+      expenses.single[7] = '975,50';
+      final updated = mergeSheetExpenses(expenses, existing: initial);
+      expect(updated, hasLength(2));
+      expect(updated.first, local);
+      expect(updated.last['id'], initial.last['id']);
+      expect(updated.last['amount'], -975.5);
+      expect(mergeSheetExpenses(expenses, existing: updated), updated);
+    },
+  );
+
+  test('VPS deal snapshots can be imported again without losing revenue', () {
+    final imported = importLegacyDealRows([
+      ['05.09.2026'],
+      ['Lada', '-', 'Чистка авто и расходы на материалы', 'Егор', '1200'],
+      ['BMW', '-', 'Мойка', 'Егор', '1600'],
+    ]);
+    expect(imported.errors, isEmpty);
+    expect(imported.rows.map((row) => row[5]), ['1200', '1600']);
+    final reimported = importLegacyDealRows([
+      SheetsSchema.manualDealColumns,
+      ...imported.rows,
+    ]);
+    expect(reimported.errors, isEmpty);
+    expect(reimported.rows, imported.rows);
   });
 
   test('sheet deal import keeps a manually entered business reserve', () {
@@ -2325,8 +2356,8 @@ https://crm.example.com/sync?syncToken=query-secret''';
     SharedPreferences.setMockInitialValues({'onboarding_completed': true});
     await tester.pumpWidget(const CleanPlaceApp());
     await tester.pump();
-    expect(find.text('Чистое место CRM'), findsOneWidget);
-    expect(find.text('Сводка по работе детейлинг-центра'), findsNothing);
+    expect(find.byType(LoginScreen), findsOneWidget);
+    expect(find.text('Новая запись'), findsNothing);
   });
 
   testWidgets('desktop CRM does not reveal sections before login', (
@@ -2338,7 +2369,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
     await tester.pumpWidget(const CleanPlaceApp());
 
     await tester.pump();
-    expect(find.text('Чистое место CRM'), findsOneWidget);
+    expect(find.byType(LoginScreen), findsOneWidget);
     expect(find.text('Клиенты и автомобили'), findsNothing);
   });
 
@@ -2350,7 +2381,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(const CleanPlaceApp());
     await tester.pump();
-    expect(find.text('Чистое место CRM'), findsOneWidget);
+    expect(find.byType(LoginScreen), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -2362,7 +2393,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
     SharedPreferences.setMockInitialValues({'onboarding_completed': true});
     await tester.pumpWidget(const CleanPlaceApp());
     await tester.pump();
-    expect(find.text('Чистое место CRM'), findsOneWidget);
+    expect(find.byType(LoginScreen), findsOneWidget);
     expect(find.text('Avito: сообщения и звонки'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -2490,7 +2521,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
         ),
       ),
     );
-    expect(find.text('август 2026'), findsOneWidget);
+    expect(find.text('Август 2026'), findsOneWidget);
     expect(find.textContaining('Записей: 1'), findsOneWidget);
     await tester.tap(find.byTooltip('Вперёд'));
     expect(requestedMove, 1);
@@ -2498,7 +2529,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
     expect(requestedMode, 'Неделя');
     await tester.enterText(find.byType(TextField), 'Иван');
     expect(requestedSearch, 'Иван');
-    await tester.tap(find.byTooltip('Настройки календаря'));
+    await tester.tap(find.byTooltip('Настройки записей'));
     expect(settingsOpened, isTrue);
     await tester.tap(find.text('Новая запись'));
     expect(appointmentCreated, isTrue);
@@ -2936,6 +2967,44 @@ https://crm.example.com/sync?syncToken=query-secret''';
     expect(opened, isTrue);
   });
 
+  testWidgets('dashboard amounts animate and respect reduced motion', (
+    tester,
+  ) async {
+    Widget dashboard(double amount, String value, {bool reduce = false}) =>
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: reduce),
+            child: Scaffold(
+              body: DashboardStatCard(
+                title: 'Выручка',
+                value: value,
+                amount: amount,
+                icon: Icons.payments,
+                surfaceColor: Colors.white,
+                borderColor: Colors.grey,
+                mainTextColor: Colors.black,
+                mutedTextColor: Colors.grey,
+              ),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(dashboard(15000, '15 000 ₽'));
+    expect(find.text('0 ₽'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('15 000 ₽'), findsOneWidget);
+
+    await tester.pumpWidget(dashboard(12000, '12 000 ₽'));
+    expect(find.text('15 000 ₽'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('12 000 ₽'), findsOneWidget);
+
+    await tester.pumpWidget(dashboard(18000, '18 000 ₽', reduce: true));
+    expect(find.text('18 000 ₽'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('sidebar navigation exposes an accessible section label', (
     tester,
   ) async {
@@ -2980,7 +3049,6 @@ https://crm.example.com/sync?syncToken=query-secret''';
           now: DateTime(2026, 8, 31, 12, 30),
           hasUnreadNotifications: true,
           onOpenNotifications: () {},
-          onThemeChanged: (_) {},
           body: const Text('Рабочая область'),
         ),
       ),
@@ -3004,7 +3072,6 @@ https://crm.example.com/sync?syncToken=query-secret''';
             now: DateTime(2026, 9, 16, 12),
             hasUnreadNotifications: false,
             onOpenNotifications: () {},
-            onThemeChanged: (_) {},
             selectedPage: selectedPage,
             mobileDestinations: const [
               DashboardMobileDestination(
@@ -3016,6 +3083,12 @@ https://crm.example.com/sync?syncToken=query-secret''';
                 pageIndex: 1,
                 label: 'CRM',
                 icon: Icons.people_outline,
+              ),
+              DashboardMobileDestination(
+                pageIndex: -1,
+                label: 'Ещё',
+                icon: Icons.more_horiz,
+                isMore: true,
               ),
             ],
             onPageSelected: (page) => selectedPage = page,
@@ -3036,6 +3109,11 @@ https://crm.example.com/sync?syncToken=query-secret''';
       expect(crmDestination, findsOneWidget);
       await tester.tap(crmDestination);
       expect(selectedPage, 1);
+      await tester.tap(
+        find.descendant(of: mobileNavigation, matching: find.text('Ещё')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Навигация CRM'), findsOneWidget);
     },
   );
 
@@ -3060,7 +3138,6 @@ https://crm.example.com/sync?syncToken=query-secret''';
                 onTap: () => openedBusinessAccount = true,
               ),
             ],
-            loadedDeals: 2,
             loading: false,
             surfaceColor: Colors.white,
             borderColor: Colors.orange,
@@ -3070,8 +3147,12 @@ https://crm.example.com/sync?syncToken=query-secret''';
         ),
       ),
     );
-    expect(find.text('Загружено заказов: 2'), findsOneWidget);
-    await tester.tap(find.text('3 000 ₽'));
+    expect(find.text('10 000 ₽'), findsOneWidget);
+    final accountCard = find
+        .ancestor(of: find.text('3 000 ₽'), matching: find.byType(InkWell))
+        .last;
+    await tester.ensureVisible(accountCard);
+    await tester.tap(accountCard);
     expect(openedBusinessAccount, isTrue);
   });
 
@@ -3096,8 +3177,17 @@ https://crm.example.com/sync?syncToken=query-secret''';
                   value: '0 Р',
                   icon: Icons.receipt_long_outlined,
                 ),
+                OverviewMetric(
+                  title: 'Чистая прибыль',
+                  value: '1 234 567 ₽',
+                  icon: Icons.trending_up,
+                ),
+                OverviewMetric(
+                  title: 'Зарплаты',
+                  value: '50 000 ₽',
+                  icon: Icons.groups_outlined,
+                ),
               ],
-              loadedDeals: 0,
               loading: false,
               surfaceColor: Colors.white,
               borderColor: Colors.orange,
@@ -3109,10 +3199,13 @@ https://crm.example.com/sync?syncToken=query-secret''';
       ),
     );
     final cards = find.byType(DashboardStatCard);
-    expect(cards, findsNWidgets(2));
+    expect(cards, findsNWidgets(4));
     final firstCard = tester.getSize(cards.first);
     expect(firstCard.width, closeTo(191, 1));
-    expect(firstCard.height, lessThan(100));
+    expect(firstCard.height, lessThan(80));
+    for (var index = 1; index < 4; index++) {
+      expect(tester.getSize(cards.at(index)), firstCard);
+    }
     expect(
       tester.getTopLeft(cards.at(1)).dx,
       greaterThan(tester.getTopLeft(cards.first).dx),
@@ -3236,13 +3329,11 @@ https://crm.example.com/sync?syncToken=query-secret''';
                 UserProfile(id: 'owner', name: 'Владелец', role: 'Владелец'),
               ],
               onSelectUser: (_) {},
-              sheetController: sheetController,
               canManageIntegrations: true,
               canBackup: true,
               canRestore: true,
               canEditMessages: true,
               isOwner: true,
-              onSaveAndCheckSheet: () async {},
               onManageServices: () async {},
               onBackup: () async {},
               onRestore: () async {},
@@ -3251,6 +3342,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
               onManageUsers: () async {},
               onMigrateConfiguration: () async {},
               onFullSync: () async {},
+              onUpdateApplication: () async {},
               onSwitchUser: () async {},
               onLogout: () async {},
               hasSyncCredentials: true,
@@ -3288,10 +3380,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
         ),
       ),
     );
-    expect(
-      find.text('Локальных изменений ожидает синхронизации: 2'),
-      findsOneWidget,
-    );
+    expect(find.text('В очереди синхронизации: 2'), findsOneWidget);
     expect(find.text('Изменён клиент: Иван'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Синхронизировать'),
@@ -3378,14 +3467,11 @@ https://crm.example.com/sync?syncToken=query-secret''';
           ),
         ),
       );
-      expect(
-        find.text(
-          'Google Sheets недоступна. Показаны последние сохранённые финансовые данные; локальные операции не потеряны.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Нет сети'), findsOneWidget);
+      await tester.tap(find.text('Операции бизнес-счёта'));
+      await tester.pumpAndSettle();
       expect(find.text('Локальные операции'), findsOneWidget);
-      await tester.tap(find.text('Синхронизировать'));
+      await tester.tap(find.text('Обновить'));
       expect(synchronized, isTrue);
     },
   );
@@ -3483,45 +3569,48 @@ https://crm.example.com/sync?syncToken=query-secret''';
       ),
     );
     expect(find.text('Закупка химии'), findsOneWidget);
-    expect(find.text('31.08.2026 • Локально'), findsOneWidget);
-    expect(find.text('-1200 ₽'), findsOneWidget);
-    expect(find.text('30.08.2026 • Google Sheets'), findsOneWidget);
+    expect(find.text('31.08.2026 • CRM'), findsOneWidget);
+    expect(find.text('-1 200 ₽'), findsOneWidget);
+    expect(find.text('30.08.2026 • Импорт из архива'), findsOneWidget);
     expect(find.text('+500 ₽'), findsOneWidget);
   });
 
-  testWidgets('products page renders catalog in a scrollable parent', (
+  testWidgets('products page renders its own scrollable catalogue', (
     tester,
   ) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: SingleChildScrollView(
-            child: ProductsPage(
-              items: [
-                Product(id: 'p1', name: 'Керамика', sku: 'CRM-1', price: 2500),
-              ],
-              deliveries: const [],
-              selectedDeliveryId: '',
-              draft: null,
-              canEdit: true,
-              onSelectDelivery: (_) {},
-              onNewDelivery: () {},
-              onEditDelivery: (_) {},
-              onDeleteDelivery: (_) async {},
-              onStartProduct: () {},
-              onSaveProduct: (_) {},
-              onDeleteProduct: (_) async {},
-              onCloseDraft: () {},
-              onEditProduct: (_) {},
-            ),
+          body: ProductsPage(
+            items: [
+              Product(id: 'p1', name: 'Керамика', sku: 'CRM-1', price: 2500),
+            ],
+            deliveries: const [],
+            selectedDeliveryId: '',
+            draft: null,
+            canEdit: true,
+            onSelectDelivery: (_) {},
+            onNewDelivery: () {},
+            onEditDelivery: (_) {},
+            onDeleteDelivery: (_) async {},
+            onStartProduct: () {},
+            onSaveProduct: (_) {},
+            onDeleteProduct: (_) async {},
+            onCloseDraft: () {},
+            onEditProduct: (_) {},
           ),
         ),
       ),
     );
-    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Товар'), findsOneWidget);
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -1000),
+    );
+    await tester.pumpAndSettle();
     expect(find.textContaining('Керамика'), findsOneWidget);
     expect(find.text('CRM-1'), findsOneWidget);
-    expect(find.text('Товар'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -3532,28 +3621,30 @@ https://crm.example.com/sync?syncToken=query-secret''';
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: StockPage(
-              items: [
-                StockItem(
-                  id: 'item-1',
-                  name: 'Шампунь',
-                  quantity: 1,
-                  minQuantity: 2,
-                  supplier: 'Поставщик',
-                ),
-              ],
-              movementCount: (_) => 3,
-              query: '',
-              page: 0,
-              pageSize: 20,
-              canEdit: true,
-              onAdd: () {},
-              onSearchChanged: (_) {},
-              onPageChanged: (_) {},
-              onEdit: (_) {},
-              onMovement: (item) => moved = item,
-              onShowMovements: (_) {},
-              onDelete: (_) async {},
+            body: SingleChildScrollView(
+              child: StockPage(
+                items: [
+                  StockItem(
+                    id: 'item-1',
+                    name: 'Шампунь',
+                    quantity: 1,
+                    minQuantity: 2,
+                    supplier: 'Поставщик',
+                  ),
+                ],
+                movementCount: (_) => 3,
+                query: '',
+                page: 0,
+                pageSize: 20,
+                canEdit: true,
+                onAdd: () {},
+                onSearchChanged: (_) {},
+                onPageChanged: (_) {},
+                onEdit: (_) {},
+                onMovement: (item) => moved = item,
+                onShowMovements: (_) {},
+                onDelete: (_) async {},
+              ),
             ),
           ),
         ),
@@ -3561,6 +3652,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
       expect(find.text('Шампунь'), findsOneWidget);
       expect(find.text('Пополнить'), findsOneWidget);
       expect(find.textContaining('движений: 3'), findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('Движение'));
       await tester.tap(find.byTooltip('Движение'));
       expect(moved?.id, 'item-1');
     },
@@ -3589,7 +3681,7 @@ https://crm.example.com/sync?syncToken=query-secret''';
         ),
       ),
     );
-    expect(find.text('Записан (1)'), findsOneWidget);
+    expect(find.text('Записан'), findsOneWidget);
     expect(find.text('Иван'), findsOneWidget);
     await tester.tap(find.text('Иван'));
     expect(opened?[17], 'Иван');
