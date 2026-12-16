@@ -35,6 +35,7 @@ import 'navigation.dart';
 import 'layout.dart';
 import 'finance.dart';
 import 'calendar_logic.dart';
+import 'crm_sync_events.dart';
 import 'sync_queue.dart';
 import 'sync_payload.dart';
 import 'sync_status.dart';
@@ -118,6 +119,7 @@ part 'dashboard_preferences.dart';
 part 'dashboard_onboarding.dart';
 part 'dashboard_sync_queue.dart';
 part 'dashboard_notes_bot.dart';
+part 'dashboard_conflicts.dart';
 part 'dashboard_local_storage.dart';
 part 'dashboard_services.dart';
 part 'dashboard_cloud.dart';
@@ -666,6 +668,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Timer? clock;
   Timer? pendingChangesSyncTimer;
   Timer? automaticSyncDebounce;
+  final Set<String> _autoReviewedChanges = {};
+  bool _autoReviewRunning = false;
+  late final CrmSyncEvents syncEvents = CrmSyncEvents(
+    onChanged: () => _scheduleAutomaticSync(refreshFromCloud: true),
+  );
   Timer? workspaceRefreshTimer;
   Timer? appointmentReminderTimer;
   final Set<String> sentAppointmentReminderKeys = {};
@@ -894,6 +901,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       _scheduleAutomaticSync();
     });
     workspaceRefreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      final endpoint = Uri.tryParse(syncEndpoint);
+      if (_session != null &&
+          endpoint != null &&
+          !Platform.environment.containsKey('FLUTTER_TEST')) {
+        syncEvents.start(endpoint, syncToken);
+      } else {
+        syncEvents.stop();
+      }
       _scheduleAutomaticSync(refreshFromCloud: true);
     });
     appointmentReminderTimer = Timer.periodic(
@@ -1058,6 +1073,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     pendingMessageTimer?.cancel();
     pendingChangesSyncTimer?.cancel();
     automaticSyncDebounce?.cancel();
+    syncEvents.stop();
     workspaceRefreshTimer?.cancel();
     appointmentReminderTimer?.cancel();
     avitoAudioPositionSubscription?.cancel();
@@ -1207,6 +1223,23 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     canView: (index) =>
         _canView(_pagePermissionArea(index)) &&
         !hiddenSidebarPages.contains(index),
+    syncLabel: localChangeQueue.reviewCount > 0
+        ? 'Проверка · ${localChangeQueue.reviewCount}'
+        : pendingChangesSyncing
+        ? 'Синхронизация…'
+        : pendingChangesSyncError != null
+        ? 'Нет синхронизации'
+        : localChangeQueue.items.isNotEmpty
+        ? 'В очереди'
+        : 'Синхронизировано',
+    syncColor:
+        localChangeQueue.reviewCount > 0 || pendingChangesSyncError != null
+        ? Colors.orange
+        : Colors.tealAccent.shade400,
+    onSyncStatus: () {
+      _selectPage(7);
+      if (localChangeQueue.reviewCount > 0) unawaited(_reviewSyncConflicts());
+    },
     userName: currentUser?.name ?? _session?.user.name ?? 'Профиль',
     userRole: currentRole,
     onSwitchUser: () => unawaited(_switchUser()),

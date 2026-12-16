@@ -129,6 +129,21 @@ class SyncQueue {
   List<Map<String, dynamic>> toJson() =>
       items.map((item) => item.toJson()).toList();
 
+  /// Replaces all snapshots for a reviewed scope with one explicit decision.
+  void resolveScope(String scope, Map<String, dynamic> payload) {
+    items.removeWhere((item) => item.payload['scope'] == scope);
+    _localGeneration++;
+    items.add(
+      PendingChange(
+        id: 'change-${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'Разрешение конфликта',
+        details: scope,
+        createdAt: DateTime.now().toIso8601String(),
+        payload: payload,
+      ),
+    );
+  }
+
   /// Удаляет только записи, которые endpoint подтвердил по стабильному ID.
   void removeAccepted(Iterable<String> ids) {
     final accepted = ids.toSet();

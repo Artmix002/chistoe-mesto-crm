@@ -889,10 +889,8 @@ extension _DashboardLocalStorage on _DashboardState {
   }
 
   Future<void> _retryConflictChanges() async {
-    if (localChangeQueue.reviewCount == 0) return;
-    localChangeQueue.clearNeedsReview();
-    await _saveCrmData();
-    await _syncPendingChanges();
+    if (localChangeQueue.reviewCount == 0 || !mounted) return;
+    await _reviewSyncConflicts();
   }
 
   Future<void> _syncPendingChanges({
@@ -964,9 +962,8 @@ extension _DashboardLocalStorage on _DashboardState {
       if (result.acceptedIds.isEmpty && result.conflictIds.isEmpty) {
         throw StateError('Сервер не подтвердил ни одного изменения');
       }
-      _cloudRevisions
-        ..clear()
-        ..addAll(result.revisions);
+      // Revisions describe the snapshot actually loaded locally. Advance them
+      // only when the corresponding server data has been applied.
       localChangeQueue.removeAccepted(result.acceptedIds);
       if (result.conflictIds.isNotEmpty) {
         final scopes = result.conflictScopes.join(', ');

@@ -570,6 +570,7 @@ extension _DashboardSettings on _DashboardState {
     onSyncPendingChanges: _syncPendingChanges,
     onExportPendingChanges: _exportPendingChanges,
     onRetryConflicts: _retryConflictChanges,
+    onSyncHistory: _browseSyncHistory,
     conflictsCount: localChangeQueue.reviewCount,
     auditEntries: auditEntries,
   );

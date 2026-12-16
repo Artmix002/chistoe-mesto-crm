@@ -18,6 +18,9 @@ class CrmSidebar extends StatelessWidget {
     this.userRole = 'Настройте аккаунт',
     this.onSwitchUser,
     this.onLogout,
+    this.syncLabel,
+    this.syncColor,
+    this.onSyncStatus,
     this.darkMode = false,
     this.onThemeChanged,
     this.collapsed = false,
@@ -31,6 +34,9 @@ class CrmSidebar extends StatelessWidget {
   final String userRole;
   final VoidCallback? onSwitchUser;
   final VoidCallback? onLogout;
+  final String? syncLabel;
+  final Color? syncColor;
+  final VoidCallback? onSyncStatus;
   final bool darkMode;
   final ValueChanged<bool>? onThemeChanged;
   final bool collapsed;
@@ -215,6 +221,44 @@ class CrmSidebar extends StatelessWidget {
                   },
                 ),
               ),
+              if (syncLabel != null)
+                Tooltip(
+                  message: syncLabel!,
+                  child: InkWell(
+                    onTap: onSyncStatus,
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      height: 32,
+                      child: Row(
+                        children: [
+                          const SizedBox(width: 12),
+                          Icon(
+                            Icons.cloud_sync_outlined,
+                            size: 18,
+                            color: syncColor,
+                          ),
+                          if (details > 0) ...[
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Opacity(
+                                opacity: details,
+                                child: Text(
+                                  syncLabel!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: syncColor,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               const SizedBox(height: 6),
               DecoratedBox(
                 decoration: BoxDecoration(

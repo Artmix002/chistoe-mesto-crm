@@ -47,6 +47,9 @@ class _FastAPI:
     def post(self, *args):
         return lambda function: function
 
+    def websocket(self, *args, **kwargs):
+        return lambda function: function
+
     def api_route(self, *args, **kwargs):
         return lambda function: function
 
@@ -182,6 +185,12 @@ class _Connection:
         if sql.startswith('select scope,revision from crm_revisions'):
             return _Rows([{'scope': scope, 'revision': revision}
                           for scope, revision in self.revisions.items()])
+        if sql.startswith('insert into crm_record_history'):
+            return _Result(None)
+        if sql.startswith('insert into crm_snapshot_history'):
+            return _Result(None)
+        if sql.startswith('select payload from crm_snapshot_history'):
+            return _Result(None)
         if sql.startswith('select payload from crm_snapshots'):
             match = re.search(r"scope='([^']+)'", sql)
             scope = params.get('scope') or (match.group(1) if match else None)
@@ -234,6 +243,8 @@ def _load_api():
     fastapi.FastAPI = _FastAPI
     fastapi.HTTPException = _HTTPException
     fastapi.Response = _Response
+    fastapi.WebSocket = object
+    fastapi.WebSocketDisconnect = type('WebSocketDisconnect', (Exception,), {})
     fastapi_responses = types.ModuleType('fastapi.responses')
     fastapi_responses.FileResponse = object
     pydantic = types.ModuleType('pydantic')

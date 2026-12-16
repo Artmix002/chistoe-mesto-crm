@@ -46,7 +46,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r backend/vps_api/requirements.txt
-      - run: python -m unittest backend.vps_api.test_safety backend.vps_api.test_avito_inventory backend.vps_api.test_api_import backend.vps_api.test_verify_media_archive
+      - run: python -m unittest backend.vps_api.test_safety backend.vps_api.test_avito_inventory backend.vps_api.test_api_import backend.vps_api.test_verify_media_archive backend.vps_api.test_record_merge
       - name: Проверить резервное копирование и восстановление
         run: python -m unittest backend.vps_api.test_backup_integration
         env:

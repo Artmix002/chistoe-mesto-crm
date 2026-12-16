@@ -1,3 +1,4 @@
+import asyncio
 import base64, hashlib, hmac, os, re, secrets, threading, uuid
 import json
 import io
@@ -7,16 +8,18 @@ import urllib.error
 import urllib.parse
 import concurrent.futures
 from typing import Any
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from xml.sax.saxutils import escape, quoteattr
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 from sqlalchemy import create_engine, text
 try:
+    from .record_merge import COLLECTIONS, merge_snapshot, value_at, record_changes, compare_without_base
     from .avito_inventory import aggregate_products, project_available
     from .avito_service import AvitoService, AvitoError
 except ImportError:
+    from record_merge import COLLECTIONS, merge_snapshot, value_at, record_changes, compare_without_base
     from avito_inventory import aggregate_products, project_available
     from avito_service import AvitoService, AvitoError
 
@@ -30,6 +33,8 @@ create table if not exists crm_users (id text primary key, name text not null, r
 create table if not exists crm_sessions (token text primary key, user_id text references crm_users(id), created_at timestamptz not null default now());
 create table if not exists crm_changes (id text primary key, scope text not null, payload jsonb not null, created_at timestamptz not null default now());
 create table if not exists crm_snapshots (scope text primary key, payload jsonb not null, revision integer not null default 0, updated_at timestamptz not null default now());
+create table if not exists crm_record_history (scope text not null, field text not null, record_id text not null, version integer not null, payload jsonb not null, actor text not null, changed_at timestamptz not null default now(), primary key(scope,field,record_id,version));
+create table if not exists crm_snapshot_history (scope text not null, revision integer not null, payload jsonb not null, created_at timestamptz not null default now(), primary key(scope, revision));
 create table if not exists crm_revisions (scope text primary key, revision integer not null default 0);
 create table if not exists crm_financial_archives (
   id text primary key, payload jsonb not null, workbook bytea not null,
@@ -128,6 +133,49 @@ def startup():
     with engine.begin() as c:
         c.execute(text(SCHEMA))
         c.execute(text('alter table crm_users add column if not exists payout_percent numeric(5,2)'))
+        # Older clients wrote notes/plans to separate snapshots. Preserve the
+        # previous workspace and adopt the newest revision of each field.
+        snapshots = {r['scope']: (r['payload'], r['revision']) for r in
+                     c.execute(text('select scope,payload,revision from crm_snapshots')).mappings()}
+        workspace, workspace_rev = snapshots.get('workspace', ({}, 0))
+        workspace = dict(workspace or {})
+        changed = False
+        for alias, field in (('dashboardNotes', 'notes'), ('revenuePlans', 'revenuePlans')):
+            payload, rev = snapshots.get(alias, ({}, 0))
+            if isinstance(payload, dict) and field in payload and (field not in workspace or rev > workspace_rev):
+                workspace[field] = payload[field]
+                changed = True
+        if changed:
+            if 'workspace' in snapshots:
+                c.execute(text('insert into crm_snapshot_history(scope,revision,payload) values (:s,:r,:p) on conflict do nothing'),
+                          {'s': 'workspace', 'r': workspace_rev, 'p': json.dumps(snapshots['workspace'][0], ensure_ascii=False)})
+            revision = max([workspace_rev] + [snapshots.get(a, ({}, 0))[1] for a in ('dashboardNotes', 'revenuePlans')])
+            workspace.update({'schemaVersion': 3, 'kind': 'snapshot', 'scope': 'workspace'})
+            workspace.setdefault('notes', [])
+            workspace.setdefault('revenuePlans', [])
+            workspace.setdefault('settings', {'dashboardPeriod': 'Все время'})
+            c.execute(text('insert into crm_snapshots(scope,payload,revision) values (:s,:p,:r) on conflict(scope) do update set payload=:p,revision=:r'),
+                      {'s': 'workspace', 'p': json.dumps(workspace, ensure_ascii=False), 'r': revision})
+                # Seed recoverable history for pre-versioning records. The actor is
+        # explicitly marked as an import because older snapshots lack authors.
+        for snapshot in c.execute(text('select scope,payload,revision from crm_snapshots')).mappings():
+            scope, payload, revision = snapshot['scope'], snapshot['payload'], snapshot['revision']
+            if scope not in COLLECTIONS or not isinstance(payload, dict):
+                continue
+            for field, identifier, value in record_changes(scope, None, payload):
+                c.execute(text('insert into crm_record_history(scope,field,record_id,version,payload,actor) values (:s,:f,:id,:v,:p,:a) on conflict do nothing'),
+                          {'s': scope, 'f': field, 'id': identifier, 'v': revision,
+                           'p': json.dumps(value, ensure_ascii=False), 'a': 'import'})
+        if changed and 'workspace' in snapshots:
+            previous, old_revision = snapshots['workspace']
+            for field, identifier, value in record_changes('workspace', None, previous):
+                c.execute(text('insert into crm_record_history(scope,field,record_id,version,payload,actor) values (:s,:f,:id,:v,:p,:a) on conflict do nothing'),
+                          {'s': 'workspace', 'f': field, 'id': identifier, 'v': old_revision,
+                           'p': json.dumps(value, ensure_ascii=False), 'a': 'import'})
+            for field, identifier, value in record_changes('workspace', previous, workspace):
+                c.execute(text('insert into crm_record_history(scope,field,record_id,version,payload,actor) values (:s,:f,:id,:v,:p,:a) on conflict do nothing'),
+                          {'s': 'workspace', 'f': field, 'id': identifier, 'v': revision,
+                           'p': json.dumps(value, ensure_ascii=False), 'a': 'import'})
         # Seed canonical revision counters for databases imported or upgraded
         # from an older schema; existing counters are never reduced.
         for row in c.execute(text('select scope,revision from crm_snapshots')).mappings():
@@ -1341,6 +1389,40 @@ def _authed_user(req):
     return user, None
 
 
+@app.websocket('/sync-events')
+async def sync_events(socket: WebSocket):
+    """Authenticated revision notifications. Data is fetched through readWorkspace."""
+    await socket.accept()
+    try:
+        hello = await asyncio.wait_for(socket.receive_json(), timeout=10)
+        token = hello.get('sessionToken') if isinstance(hello, dict) else None
+        def fingerprint():
+            user, error = _authed_user({'sessionToken': token})
+            if error:
+                return None
+            with engine.connect() as c:
+                return tuple(sorted(read_revisions(c).items()))
+        previous = await asyncio.to_thread(fingerprint)
+        if previous is None:
+            await socket.close(code=1008)
+            return
+        await socket.send_json({'type': 'ready'})
+        while True:
+            await asyncio.sleep(1)
+            current = await asyncio.to_thread(fingerprint)
+            if current is None:
+                await socket.close(code=1008)
+                return
+            if current != previous:
+                previous = current
+                await socket.send_json({'type': 'changed'})
+            else:
+                # A heartbeat also detects disconnected clients.
+                await socket.send_json({'type': 'heartbeat'})
+    except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError, ValueError):
+        return
+
+
 @app.post('/')
 def api(req: dict[str, Any]):
     op = req.get('operation', 'pushChanges')
@@ -1660,6 +1742,139 @@ def api(req: dict[str, Any]):
             for name, rows in validated.items():
                 c.execute(text('insert into crm_sheets(name,rows) values (:name,:rows) on conflict(name) do update set rows=:rows,updated_at=now()'), {'name': name, 'rows': json.dumps(rows, ensure_ascii=False)})
             return {'ok': True, 'sheets': {name: len(rows) for name, rows in validated.items()}}
+        if op == 'listRecordHistory':
+            scope = req.get('scope')
+            if scope not in COLLECTIONS:
+                return {'error': 'Некорректный раздел'}
+            if permission_rank(user, SCOPE_AREA[scope]) < 1:
+                return {'error': 'Недостаточно прав для раздела'}
+            rows = c.execute(text('select distinct on (field,record_id) field,record_id,version,actor,changed_at,payload from crm_record_history where scope=:scope order by field,record_id,version desc'),
+                             {'scope': scope}).mappings()
+            return {'records': [{'field': r['field'], 'id': r['record_id'], 'version': r['version'],
+                                 'actor': r['actor'], 'changedAt': r['changed_at'].isoformat(),
+                                 'deleted': r['payload'] is None} for r in rows]}
+        if op == 'restoreRecord':
+            scope, field, identifier, version = (req.get(k) for k in ('scope', 'field', 'id', 'version'))
+            if (scope not in COLLECTIONS or field not in COLLECTIONS[scope] or
+                    not isinstance(identifier, str) or type(version) is not int):
+                return {'error': 'Некорректная запись'}
+            if permission_rank(user, SCOPE_AREA[scope]) < 2:
+                return {'error': 'Недостаточно прав для раздела'}
+            revision = current_revision(c, revision_scope(scope))
+            if req.get('expectedRevision') != revision:
+                return {'error': 'Раздел изменился. Откройте историю снова.'}
+            row = c.execute(text('select payload from crm_record_history where scope=:s and field=:f and record_id=:id and version=:v'),
+                            {'s': scope, 'f': field, 'id': identifier, 'v': version}).first()
+            if row is None:
+                return {'error': 'Версия не найдена'}
+            value = row[0]
+            current = c.execute(text('select payload from crm_snapshots where scope=:scope'), {'scope': scope}).scalar()
+            if not isinstance(current, dict) or not isinstance(current.get(field), list):
+                return {'error': 'Раздел недоступен'}
+            from_key = COLLECTIONS[scope][field]
+            if from_key == '__audit__':
+                return {'error': 'Журнал доступен только для чтения'}
+            def matches(record):
+                try:
+                    return record[from_key] == identifier
+                except (KeyError, IndexError, TypeError):
+                    return False
+            updated = dict(current)
+            updated[field] = [r for r in current[field] if not matches(r)]
+            if value is not None:
+                updated[field].append(value)
+            c.execute(text('insert into crm_snapshot_history(scope,revision,payload) values (:s,:r,:p) on conflict do nothing'),
+                      {'s': scope, 'r': revision, 'p': json.dumps(current, ensure_ascii=False)})
+            new_revision = revision + 1
+            c.execute(text('update crm_snapshots set payload=:p,revision=:r,updated_at=now() where scope=:s'),
+                      {'p': json.dumps(updated, ensure_ascii=False), 'r': new_revision, 's': scope})
+            if scope in ('workspace', 'dashboardNotes', 'revenuePlans'):
+                workspace = dict(updated) if scope == 'workspace' else dict(c.execute(
+                    text("select payload from crm_snapshots where scope='workspace'")).scalar() or {})
+                if scope != 'workspace':
+                    workspace['notes' if scope == 'dashboardNotes' else 'revenuePlans'] = updated[field]
+                workspace.update({'schemaVersion': 3, 'kind': 'snapshot', 'scope': 'workspace'})
+                workspace.setdefault('notes', [])
+                workspace.setdefault('revenuePlans', [])
+                workspace.setdefault('settings', {'dashboardPeriod': 'Все время'})
+                for alias, key in (('workspace', None), ('dashboardNotes', 'notes'), ('revenuePlans', 'revenuePlans')):
+                    if alias == scope:
+                        continue
+                    payload = workspace if key is None else {'schemaVersion': 3, 'kind': 'snapshot', 'scope': alias, key: workspace[key]}
+                    c.execute(text('insert into crm_snapshots(scope,payload,revision) values (:s,:p,:r) on conflict(scope) do update set payload=:p,revision=:r,updated_at=now()'),
+                              {'s': alias, 'p': json.dumps(payload, ensure_ascii=False), 'r': new_revision})
+            c.execute(text('insert into crm_record_history(scope,field,record_id,version,payload,actor) values (:s,:f,:id,:v,:p,:a)'),
+                      {'s': scope, 'f': field, 'id': identifier, 'v': new_revision,
+                       'p': json.dumps(value, ensure_ascii=False), 'a': str(user['id'])})
+            c.execute(text('update crm_revisions set revision=:r where scope=:s'),
+                      {'r': new_revision, 's': revision_scope(scope)})
+            return {'ok': True, 'revision': new_revision}
+        if op == 'recordHistory':
+            scope, field, identifier = req.get('scope'), req.get('field'), req.get('id')
+            if scope not in COLLECTIONS or field not in COLLECTIONS[scope] or not isinstance(identifier, str):
+                return {'error': 'Некорректная запись'}
+            if permission_rank(user, SCOPE_AREA[scope]) < 1:
+                return {'error': 'Недостаточно прав для раздела'}
+            rows = c.execute(text('select version,payload,actor,changed_at from crm_record_history where scope=:scope and field=:field and record_id=:id order by version desc limit 100'),
+                             {'scope': scope, 'field': field, 'id': identifier}).mappings()
+            return {'history': [{'version': r['version'], 'value': r['payload'], 'actor': r['actor'],
+                                 'changedAt': r['changed_at'].isoformat()} for r in rows]}
+        if op == 'previewConflict':
+            scope = req.get('scope')
+            local = req.get('payload')
+            if scope not in COLLECTIONS or not isinstance(local, dict) or local.get('scope') != scope:
+                return {'error': 'Неподдерживаемый раздел конфликта'}
+            if permission_rank(user, SCOPE_AREA[scope]) < 2:
+                return {'error': 'Недостаточно прав для раздела'}
+            revision = current_revision(c, revision_scope(scope))
+            remote = c.execute(text('select payload from crm_snapshots where scope=:scope'), {'scope': scope}).scalar()
+            base_revision = local.get('baseRevision')
+            base = c.execute(
+                text('select payload from crm_snapshot_history where scope=:scope and revision=:revision'),
+                {'scope': scope, 'revision': base_revision if type(base_revision) is int else -1}).scalar()
+            if not isinstance(remote, dict):
+                return {'error': 'Серверная версия отсутствует'}
+            choices = {}
+            for entry in req.get('choices') or []:
+                if isinstance(entry, dict) and isinstance(entry.get('path'), list):
+                    try:
+                        path = tuple(entry['path'])
+                        if entry.get('choice') == 'local':
+                            choices[path] = 'local'
+                        elif entry.get('choice') == 'custom' and 'value' in entry:
+                            choices[path] = {'value': entry['value']}
+                    except TypeError:
+                        return {'error': 'Некорректный выбор'}
+            clean = {k: v for k, v in local.items() if k != 'mergeProtocol'}
+            def comparable(value):
+                return {k: v for k, v in value.items() if k not in ('baseRevision', 'mergeProtocol')}
+            if comparable(local) == comparable(remote):
+                return {'revision': revision, 'baseAvailable': True, 'alreadyApplied': True, 'merged': comparable(remote), 'paths': []}
+            # A previously rejected legacy change may carry a revision that
+            # never represented its local base. Require review in this case.
+            if base_revision == revision:
+                base = None
+            if not isinstance(base, dict) and scope == 'auditOnly':
+                # Audit entries are append-only and identified by their full content.
+                merged = dict(remote)
+                entries = {canonical(row): row for row in remote.get('entries', [])}
+                entries.update({canonical(row): row for row in clean.get('entries', [])})
+                merged['entries'] = list(entries.values())
+                return {'revision': revision, 'baseAvailable': True, 'merged': merged, 'paths': []}
+            if not isinstance(base, dict):
+                merged, paths = compare_without_base(scope, clean, remote, choices)
+                if merged is not None:
+                    return {'revision': revision, 'baseAvailable': True, 'limitedBase': True,
+                            'merged': merged, 'paths': [{'path': path, 'local': value_at(clean, path),
+                                                       'remote': value_at(remote, path)} for path in paths]}
+            if not isinstance(base, dict):
+                return {'revision': revision, 'baseAvailable': False, 'remote': remote,
+                        'local': clean, 'paths': []}
+            merged, paths = merge_snapshot(scope, base, clean, remote, choices)
+            return {'revision': revision, 'baseAvailable': True, 'merged': merged,
+                    'paths': [{'path': path, 'local': value_at(clean, path),
+                               'remote': value_at(remote, path)} for path in paths]}
+
         if op == 'readWorkspace':
             values = {x['scope']: x['payload'] for x in c.execute(text('select scope,payload from crm_snapshots')).mappings()}
             try:
@@ -1700,10 +1915,32 @@ def api(req: dict[str, Any]):
                     continue
                 revision = current_revision(c, target)
                 base = payload.get('baseRevision')
-                if (base is not None and scope not in MERGE_SCOPES and
+                current = c.execute(text('select payload from crm_snapshots where scope=:scope'), {'scope': scope}).scalar()
+                current = current if isinstance(current, dict) else (json.loads(current) if current else None)
+                stored_payload = payload
+                modern = payload.get('mergeProtocol') == 1 and scope in COLLECTIONS
+                if modern:
+                    stored_payload = {k: v for k, v in payload.items() if k != 'mergeProtocol'}
+                    if type(base) is not int or base < 0:
+                        conflicts.append({'id': cid, 'scope': target, 'serverRevision': revision})
+                        continue
+                    if base != revision:
+                        old = c.execute(text('select payload from crm_snapshot_history where scope=:scope and revision=:revision'),
+                                        {'scope': scope, 'revision': base}).scalar()
+                        if not isinstance(old, dict):
+                            conflicts.append({'id': cid, 'scope': target, 'serverRevision': revision, 'paths': [[scope, 'base_unavailable']]})
+                            continue
+                        stored_payload, paths = merge_snapshot(scope, old, stored_payload, current)
+                        if paths:
+                            conflicts.append({'id': cid, 'scope': target, 'serverRevision': revision, 'paths': paths})
+                            continue
+                elif (base is not None and scope not in MERGE_SCOPES and
                         (type(base) is not int or base != revision)):
                     conflicts.append({'id': cid, 'scope': target, 'serverRevision': revision})
                     continue
+                if current is not None:
+                    c.execute(text('insert into crm_snapshot_history(scope,revision,payload) values (:scope,:revision,:payload) on conflict(scope,revision) do nothing'),
+                              {'scope': scope, 'revision': revision, 'payload': json.dumps(current, ensure_ascii=False)})
                 result = c.execute(text('insert into crm_changes(id,scope,payload) values (:id,:scope,:payload) on conflict (id) do nothing'), {'id': cid, 'scope': scope, 'payload': json.dumps(payload, ensure_ascii=False)})
                 if not result.rowcount:
                     # Lost a race with an identical retry: confirm only if the
@@ -1716,17 +1953,39 @@ def api(req: dict[str, Any]):
                         conflicts.append({'id': cid, 'scope': target})
                     continue
                 new_revision = revision + 1
-                stored_payload = payload
                 if scope == 'auditOnly' and not isinstance(payload.get('entries'), list):
                     # Совместимость со старыми приложениями: их служебный
                     # auditOnly без entries принимаем как пустой журнал.
                     stored_payload = dict(payload)
                     stored_payload['entries'] = []
-                if scope in MERGE_SCOPES:
+                if scope in MERGE_SCOPES and not modern:
                     row = c.execute(text('select payload from crm_snapshots where scope=:scope'), {'scope': scope}).scalar()
                     existing_payload = row if isinstance(row, dict) else (json.loads(row) if row else None)
                     stored_payload = merge_items(existing_payload, payload)
+                for field, record_id, value in record_changes(scope, current, stored_payload):
+                    # Scope revision is monotonic and also serves as the record version.
+                    c.execute(text('insert into crm_record_history(scope,field,record_id,version,payload,actor) values (:scope,:field,:id,:version,:payload,:actor) on conflict do nothing'),
+                              {'scope': scope, 'field': field, 'id': record_id, 'version': new_revision,
+                               'payload': json.dumps(value, ensure_ascii=False), 'actor': str(user['id'])})
                 c.execute(text('insert into crm_snapshots(scope,payload,revision) values (:scope,:payload,:revision) on conflict(scope) do update set payload=:payload,revision=:revision,updated_at=now()'), {'scope': scope, 'payload': json.dumps(stored_payload, ensure_ascii=False), 'revision': new_revision})
+                if scope in ('workspace', 'dashboardNotes', 'revenuePlans'):
+                    row = c.execute(text("select payload from crm_snapshots where scope='workspace'")).scalar()
+                    workspace = dict(row) if isinstance(row, dict) else {}
+                    if scope == 'workspace':
+                        workspace = dict(stored_payload)
+                    else:
+                        field = 'notes' if scope == 'dashboardNotes' else 'revenuePlans'
+                        workspace[field] = stored_payload.get(field, [])
+                    workspace.update({'schemaVersion': 3, 'kind': 'snapshot', 'scope': 'workspace'})
+                    workspace.setdefault('notes', [])
+                    workspace.setdefault('revenuePlans', [])
+                    workspace.setdefault('settings', {'dashboardPeriod': 'Все время'})
+                    for alias, field in (('dashboardNotes', 'notes'), ('revenuePlans', 'revenuePlans'), ('workspace', None)):
+                        if alias == scope:
+                            continue
+                        value = workspace if field is None else {'schemaVersion': 3, 'kind': 'snapshot', 'scope': alias, field: workspace[field]}
+                        c.execute(text('insert into crm_snapshots(scope,payload,revision) values (:scope,:payload,:revision) on conflict(scope) do update set payload=:payload,revision=:revision,updated_at=now()'),
+                                  {'scope': alias, 'payload': json.dumps(value, ensure_ascii=False), 'revision': new_revision})
                 c.execute(text('update crm_revisions set revision=:revision where scope=:scope'), {'revision': new_revision, 'scope': target})
                 accepted.append(cid)
             return {'acceptedIds': accepted, 'conflicts': conflicts, 'revisions': read_revisions(c)}

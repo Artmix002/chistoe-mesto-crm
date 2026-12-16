@@ -5,9 +5,7 @@ part of 'main.dart';
 
 extension _DashboardCloud on _DashboardState {
   Future<void> _restoreCloudWorkspaceIfAvailable() async {
-    if (syncEndpoint.isEmpty ||
-        syncToken.isEmpty ||
-        localChangeQueue.items.isNotEmpty) {
+    if (syncEndpoint.isEmpty || syncToken.isEmpty) {
       return;
     }
     final queueGeneration = localChangeQueue.localGeneration;
@@ -19,51 +17,82 @@ extension _DashboardCloud on _DashboardState {
       );
       // Пока запрос выполнялся, пользователь мог изменить данные, а очередь —
       // даже успеть синхронизироваться. Устаревший ответ нельзя применять.
-      if (!localChangeQueue.isUnchangedAndEmptySince(queueGeneration) ||
+      if (localChangeQueue.localGeneration != queueGeneration ||
           syncEndpoint != requestedEndpoint ||
           syncToken != requestedToken) {
         return;
       }
       if (snapshot == null) return;
       final cloud = snapshot.workspace;
-      await _reconcileProductCatalogWithCloud(cloud);
+      if (localChangeQueue.items.isEmpty) {
+        await _reconcileProductCatalogWithCloud(cloud);
+      }
       // Reconciliation can await local storage or enqueue a newer snapshot.
       // Never apply the earlier server response over changes made meanwhile.
-      if (!localChangeQueue.isUnchangedAndEmptySince(queueGeneration) ||
+      if (localChangeQueue.localGeneration != queueGeneration ||
           syncEndpoint != requestedEndpoint ||
           syncToken != requestedToken) {
         return;
       }
-      _seedMissingCloudScopes(cloud);
-      if (cloud.isEmpty) return;
-      _cloudRevisions
-        ..clear()
-        ..addAll(snapshot.revisions);
+      if (localChangeQueue.items.isEmpty) _seedMissingCloudScopes(cloud);
+      final dirty = localChangeQueue.items
+          .map((item) => item.payload['scope']?.toString() ?? '')
+          .toSet();
+      final protectedKeys = <String, List<String>>{
+        'clients': ['clients'],
+        'stock': ['stockItems', 'stockMovements'],
+        'products': ['products'],
+        'deliveries': ['deliveries'],
+        'orders': ['orders'],
+        'manualDeals': ['manualDeals', 'manualDealHeaders'],
+        'finance': ['transactions', 'closedPeriods', 'financeSettings'],
+        'appointments': ['appointments'],
+        'serviceCatalog': ['serviceCatalog'],
+        'workspace': ['notes', 'revenuePlans'],
+        'dashboardNotes': ['notes'],
+        'revenuePlans': ['revenuePlans'],
+        'knowledgeBase': ['knowledge', 'knowledgeVersions'],
+        'messages': ['messageSettings'],
+        'auditOnly': ['audit'],
+      };
+      // Keep local edits intact while allowing unrelated server sections to load.
+      final filtered = Map<String, dynamic>.from(cloud);
+      for (final scope in dirty) {
+        for (final key in protectedKeys[scope] ?? const <String>[]) {
+          filtered.remove(key);
+        }
+      }
+      for (final entry in snapshot.revisions.entries) {
+        if (!dirty.any((scope) => _revisionScope(scope) == entry.key)) {
+          _cloudRevisions[entry.key] = entry.value;
+        }
+      }
+      if (filtered.isEmpty) return;
       List<Map<String, dynamic>> objects(String key) =>
-          (cloud[key] as List? ?? const [])
+          (filtered[key] as List? ?? const [])
               .whereType<Map>()
               .map((value) => Map<String, dynamic>.from(value))
               .toList();
       final cloudClients = objects('clients');
-      if (cloud.containsKey('clients')) {
+      if (filtered.containsKey('clients')) {
         clients
           ..clear()
           ..addAll(cloudClients.map(Client.fromJson));
       }
       final cloudStock = objects('stockItems');
-      if (cloud.containsKey('stockItems')) {
+      if (filtered.containsKey('stockItems')) {
         stockItems
           ..clear()
           ..addAll(cloudStock.map(StockItem.fromJson));
       }
       final cloudMovements = objects('stockMovements');
-      if (cloud.containsKey('stockMovements')) {
+      if (filtered.containsKey('stockMovements')) {
         stockMovements
           ..clear()
           ..addAll(cloudMovements.map(StockMovement.fromJson));
       }
       final cloudProducts = objects('products');
-      if (cloud.containsKey('products')) {
+      if (filtered.containsKey('products')) {
         products
           ..clear()
           ..addAll(cloudProducts.map(Product.fromJson));
@@ -71,19 +100,19 @@ extension _DashboardCloud on _DashboardState {
       _normalizeProductSkus();
       _fillAvitoItemIds();
       final cloudDeliveries = objects('deliveries');
-      if (cloud.containsKey('deliveries')) {
+      if (filtered.containsKey('deliveries')) {
         deliveries
           ..clear()
           ..addAll(cloudDeliveries.map(Delivery.fromJson));
       }
       _mergeDuplicateDeliveries(persist: false);
       final cloudOrders = objects('orders');
-      if (cloud.containsKey('orders')) {
+      if (filtered.containsKey('orders')) {
         orders
           ..clear()
           ..addAll(cloudOrders.map(Order.fromJson));
       }
-      final cloudDeals = cloud['manualDeals'];
+      final cloudDeals = filtered['manualDeals'];
       if (cloudDeals is List) {
         manualDealRows = cloudDeals
             .whereType<List>()
@@ -93,11 +122,11 @@ extension _DashboardCloud on _DashboardState {
         _rebuildDealRows();
       }
       final cloudTransactions = objects('transactions');
-      if (cloud.containsKey('transactions')) {
+      if (filtered.containsKey('transactions')) {
         businessTransactions = cloudTransactions;
       }
       final cloudClosed = objects('closedPeriods');
-      if (cloud.containsKey('closedPeriods')) {
+      if (filtered.containsKey('closedPeriods')) {
         closedAccountingPeriods
           ..clear()
           ..addAll(cloudClosed);
@@ -106,11 +135,11 @@ extension _DashboardCloud on _DashboardState {
             : closedAccountingPeriods.last;
       }
       final cloudAppointments = objects('appointments');
-      if (cloud.containsKey('appointments') && !_usesGoogleCalendar) {
+      if (filtered.containsKey('appointments') && !_usesGoogleCalendar) {
         calendarEvents = cloudAppointments;
       }
       final cloudCatalog = objects('serviceCatalog');
-      if (cloud.containsKey('serviceCatalog')) {
+      if (filtered.containsKey('serviceCatalog')) {
         serviceCatalog = cloudCatalog
             .map(ServiceCatalogItem.fromJson)
             .where((item) => item.name.trim().isNotEmpty)
@@ -118,18 +147,18 @@ extension _DashboardCloud on _DashboardState {
         _migrateLegacyServicesToCatalog();
       }
       final cloudNotes = objects('notes');
-      if (cloud.containsKey('notes')) {
+      if (filtered.containsKey('notes')) {
         dashboardNotes
           ..clear()
           ..addAll(cloudNotes.map(StickyNote.fromJson).take(8));
       }
       final cloudPlans = objects('revenuePlans');
-      if (cloud.containsKey('revenuePlans')) {
+      if (filtered.containsKey('revenuePlans')) {
         revenuePlans
           ..clear()
           ..addAll(cloudPlans.map(DashboardRevenuePlan.fromJson));
       }
-      final cloudFinanceSettings = cloud['financeSettings'];
+      final cloudFinanceSettings = filtered['financeSettings'];
       if (cloudFinanceSettings is Map) {
         final categories = cloudFinanceSettings['categories'];
         if (categories is List && categories.isNotEmpty) {
@@ -140,7 +169,7 @@ extension _DashboardCloud on _DashboardState {
               .toList();
         }
       }
-      final cloudMessageSettings = cloud['messageSettings'];
+      final cloudMessageSettings = filtered['messageSettings'];
       if (cloudMessageSettings is Map) {
         final templates = cloudMessageSettings['quickReplyTemplates'];
         if (templates is List && templates.isNotEmpty) {
@@ -211,7 +240,7 @@ extension _DashboardCloud on _DashboardState {
               : int.tryParse(summaryValue.toString());
         }
       }
-      final cloudAudit = cloud['audit'];
+      final cloudAudit = filtered['audit'];
       if (cloudAudit is List) {
         auditEntries
           ..clear()
@@ -226,12 +255,14 @@ extension _DashboardCloud on _DashboardState {
           ? ''
           : cloudKnowledge.first['content']?.toString().trim() ?? '';
       if (cloudKnowledgeText.isNotEmpty) knowledgeBase = cloudKnowledgeText;
-      await _syncServiceKnowledge(
-        source: 'синхронизация услуг из облака',
-        sync: false,
-      );
+      if (filtered.containsKey('serviceCatalog')) {
+        await _syncServiceKnowledge(
+          source: 'синхронизация услуг из облака',
+          sync: false,
+        );
+      }
       final cloudKnowledgeVersions = objects('knowledgeVersions');
-      if (cloud.containsKey('knowledgeVersions')) {
+      if (filtered.containsKey('knowledgeVersions')) {
         knowledgeVersions
           ..clear()
           ..addAll(cloudKnowledgeVersions.map(KnowledgeBaseVersion.fromJson));
@@ -409,8 +440,7 @@ extension _DashboardCloud on _DashboardState {
         _workspaceSaveInProgress ||
         !_crmDataLoaded ||
         _session == null ||
-        pendingChangesSyncing ||
-        localChangeQueue.items.isNotEmpty) {
+        pendingChangesSyncing) {
       return;
     }
     _workspaceRefreshInProgress = true;

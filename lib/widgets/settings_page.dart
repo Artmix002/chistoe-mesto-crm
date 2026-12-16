@@ -50,6 +50,7 @@ class SettingsPage extends StatelessWidget {
     required this.onExportPendingChanges,
     required this.auditEntries,
     this.onRetryConflicts,
+    this.onSyncHistory,
     this.conflictsCount = 0,
     this.onSetupAi,
     this.aiConfigured = false,
@@ -95,6 +96,7 @@ class SettingsPage extends StatelessWidget {
   final Future<void> Function() onExportPendingChanges;
   final List<AuditEntry> auditEntries;
   final Future<void> Function()? onRetryConflicts;
+  final Future<void> Function()? onSyncHistory;
   final int conflictsCount;
   final Future<void> Function()? onSetupAi;
   final bool aiConfigured;
@@ -544,13 +546,19 @@ class SettingsPage extends StatelessWidget {
                 icon: const Icon(Icons.download_outlined, size: 18),
                 label: const Text('Экспорт очереди'),
               ),
+              if (onSyncHistory != null)
+                TextButton.icon(
+                  onPressed: () => unawaited(onSyncHistory!()),
+                  icon: const Icon(Icons.history, size: 18),
+                  label: const Text('История версий'),
+                ),
               if (conflictsCount > 0)
                 TextButton.icon(
                   onPressed: onRetryConflicts == null || pendingChangesSyncing
                       ? null
                       : () => unawaited(onRetryConflicts!()),
                   icon: const Icon(Icons.refresh, size: 18),
-                  label: const Text('Повторить после проверки'),
+                  label: const Text('Разобрать конфликты'),
                 ),
             ],
           ),

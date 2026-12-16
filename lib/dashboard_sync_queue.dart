@@ -11,7 +11,9 @@ extension _DashboardSyncQueue on _DashboardState {
 
   Map<String, dynamic> _syncPayload(String entity) {
     final payload = buildSyncPayload(
-      entity,
+      entity == 'Заметки' || entity == 'План выручки'
+          ? 'Рабочее пространство'
+          : entity,
       clients: clients,
       stockItems: stockItems,
       stockMovements: stockMovements,
@@ -42,6 +44,24 @@ extension _DashboardSyncQueue on _DashboardState {
       dashboardPeriod: currentMonthPeriod,
     );
     final scope = payload['scope']?.toString() ?? '';
+    const recordScopes = {
+      'clients',
+      'stock',
+      'products',
+      'deliveries',
+      'orders',
+      'manualDeals',
+      'finance',
+      'appointments',
+      'serviceCatalog',
+      'workspace',
+      'dashboardNotes',
+      'revenuePlans',
+      'auditOnly',
+      'knowledgeBase',
+      'messages',
+    };
+    if (recordScopes.contains(scope)) payload['mergeProtocol'] = 1;
     payload['baseRevision'] = _cloudRevisions[_revisionScope(scope)] ?? 0;
     return payload;
   }
@@ -78,6 +98,7 @@ extension _DashboardSyncQueue on _DashboardState {
       );
       return;
     }
+    await _autoResolveSyncConflicts();
     if (localChangeQueue.hasRetryableItems(DateTime.now())) {
       await _syncPendingChanges(silent: true, respectBackoff: true);
     }
