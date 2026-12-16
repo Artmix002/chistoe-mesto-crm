@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../finance.dart' show formatRubles;
@@ -43,9 +44,13 @@ class DashboardWorkspace extends StatelessWidget {
       children: [
         _heading(
           'План выручки',
-          TextButton(
+          IconButton(
+            tooltip: plan == null ? 'Поставить план' : 'Изменить',
             onPressed: canEditNotes ? onEditPlan : null,
-            child: Text(plan == null ? 'Поставить план' : 'Изменить'),
+            icon: Icon(
+              plan == null ? Icons.add_rounded : Icons.edit_outlined,
+              size: 20,
+            ),
           ),
         ),
         const SizedBox(height: 8),
@@ -84,6 +89,17 @@ class DashboardWorkspace extends StatelessWidget {
                             ),
                           ),
                     ),
+                    if (progress >= 1 && !dashboardReduceMotion(context))
+                      IgnorePointer(
+                        child: TweenAnimationBuilder<double>(
+                          key: ValueKey(plan?.id),
+                          tween: Tween(begin: 0, end: 1),
+                          duration: const Duration(milliseconds: 1500),
+                          builder: (_, t, _) => CustomPaint(
+                            painter: _GoalBurst(t, scheme.primary),
+                          ),
+                        ),
+                      ),
                     Center(
                       child: Padding(
                         padding: const EdgeInsets.all(14),
@@ -150,42 +166,65 @@ class DashboardWorkspace extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        if (notes.isEmpty)
-          SizedBox(
-            width: double.infinity,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: scheme.onSurface.withValues(alpha: .035),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: borderColor.withValues(alpha: .6)),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  spacing: 12,
-                  children: [
-                    Icon(Icons.sticky_note_2_outlined, color: mutedTextColor),
-                    Expanded(
-                      child: Text(
-                        'Заметок пока нет',
-                        style: TextStyle(color: mutedTextColor),
+        AnimatedSize(
+          alignment: Alignment.topCenter,
+          duration: dashboardReduceMotion(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+          child: AnimatedSwitcher(
+            duration: dashboardReduceMotion(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 220),
+            child: notes.isEmpty
+                ? SizedBox(
+                    width: double.infinity,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: scheme.onSurface.withValues(alpha: .035),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: borderColor.withValues(alpha: .6),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          spacing: 12,
+                          children: [
+                            Icon(
+                              Icons.sticky_note_2_outlined,
+                              color: mutedTextColor,
+                            ),
+                            Expanded(
+                              child: Text(
+                                'Заметок пока нет',
+                                style: TextStyle(color: mutedTextColor),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ],
-                ),
-              ),
-            ),
-          )
-        else
-          for (final note in notes)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _StickyNoteCard(
-                note: note,
-                onTap: canEditNotes ? () => onEditNote(note) : null,
-                onDelete: canEditNotes ? () => onDeleteNote(note) : null,
-              ),
-            ),
+                  )
+                : Column(
+                    key: ValueKey(notes.map((n) => n.id).join('/')),
+                    children: [
+                      for (final note in notes)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _StickyNoteCard(
+                            note: note,
+                            onTap: canEditNotes ? () => onEditNote(note) : null,
+                            onDelete: canEditNotes
+                                ? () => onDeleteNote(note)
+                                : null,
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+        ),
       ],
     );
     return LayoutBuilder(
@@ -501,4 +540,31 @@ class _NoteMenuAction extends StatelessWidget {
       ),
     );
   }
+}
+
+class _GoalBurst extends CustomPainter {
+  _GoalBurst(this.t, this.accent);
+  final double t;
+  final Color accent;
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (t < .36 || t >= 1) return;
+    final p = (t - .36) / .64;
+    for (var i = 0; i < 18; i++) {
+      final a = i * math.pi / 9;
+      final r = size.width * (.41 + .24 * Curves.easeOutCubic.transform(p));
+      final point = size.center(Offset.zero) + Offset.fromDirection(a, r);
+      canvas.drawCircle(
+        point,
+        i.isEven ? 2 : 1.3,
+        Paint()
+          ..color = (i % 3 == 0 ? const Color(0xff77dbb7) : accent).withValues(
+            alpha: 1 - p,
+          ),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_GoalBurst old) => old.t != t || old.accent != accent;
 }

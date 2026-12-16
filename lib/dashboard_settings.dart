@@ -491,6 +491,10 @@ extension _DashboardSettings on _DashboardState {
     canViewSidebarPage: (index) => _canView(_pagePermissionArea(index)),
     onSidebarPageVisibleChanged: _setSidebarPageVisible,
     dashboardBackground: dashboardBackground,
+    onMotionChanged: (level) {
+      CrmMotion.current.value = level;
+      unawaited(prefs.setString(CrmMotion.key, level.name));
+    },
     onDashboardBackgroundChanged: (background) {
       setState(() => dashboardBackground = background);
       unawaited(

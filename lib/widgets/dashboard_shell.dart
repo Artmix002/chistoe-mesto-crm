@@ -21,6 +21,7 @@ class DashboardShell extends StatelessWidget {
     required this.now,
     required this.hasUnreadNotifications,
     required this.onOpenNotifications,
+    this.syncing = false,
     this.selectedPage = 0,
     this.mobileDestinations = const [],
     this.onPageSelected,
@@ -37,6 +38,7 @@ class DashboardShell extends StatelessWidget {
   final DateTime now;
   final bool hasUnreadNotifications;
   final VoidCallback onOpenNotifications;
+  final bool syncing;
   final int selectedPage;
   final List<DashboardMobileDestination> mobileDestinations;
   final ValueChanged<int>? onPageSelected;
@@ -242,6 +244,16 @@ class DashboardShell extends StatelessWidget {
                                           control: headerControl,
                                         ),
                                       ),
+                                      if (syncing)
+                                        Positioned(
+                                          top: toolbarHeight - 2,
+                                          left: 12,
+                                          right: 12,
+                                          child: const LinearProgressIndicator(
+                                            minHeight: 2,
+                                            semanticsLabel: 'Синхронизация',
+                                          ),
+                                        ),
                                     ],
                                   ),
                                 ),
@@ -570,7 +582,9 @@ class _Clock extends StatelessWidget {
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
     final colors = Theme.of(context).colorScheme;
     return Text(
-      '${now.day} ${months[now.month - 1]}, ${weekdays[now.weekday - 1]} · $time',
+      MediaQuery.sizeOf(context).width < 600
+          ? '${now.day} ${months[now.month - 1].substring(0, 3)} · $time'
+          : '${now.day} ${months[now.month - 1]}, ${weekdays[now.weekday - 1]} · $time',
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(

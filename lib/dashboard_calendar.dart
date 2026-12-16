@@ -368,6 +368,7 @@ extension _DashboardCalendar on _DashboardState {
           : null;
     }
 
+    final submitKey = GlobalKey();
     var saving = false;
     String? saveError;
     var showDetails =
@@ -448,7 +449,10 @@ extension _DashboardCalendar on _DashboardState {
       try {
         await persist(endsAt, () {
           committed = true;
-          if (ctx.mounted) Navigator.pop(ctx);
+          if (ctx.mounted) {
+            animateSavedButton(submitKey);
+            Navigator.pop(ctx);
+          }
         });
       } catch (error) {
         final message = error is StateError
@@ -523,12 +527,14 @@ extension _DashboardCalendar on _DashboardState {
               spacing: 10,
               children: [
                 if (saveError != null)
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      saveError!,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.error,
+                  MotionError(
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        saveError!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.error,
+                        ),
                       ),
                     ),
                   ),
@@ -574,6 +580,7 @@ extension _DashboardCalendar on _DashboardState {
                         ),
                         DashboardPressMotion(
                           builder: (states) => FilledButton.icon(
+                            key: submitKey,
                             statesController: states,
                             onPressed: saving ? null : submit,
                             icon: saving
@@ -1628,7 +1635,12 @@ extension _DashboardCalendar on _DashboardState {
       calendarBody: switch (calendarViewMode) {
         'Месяц' => _monthCalendar(),
         'Неделя' => _weekCalendar(),
-        'День' => _dayCalendar(),
+        'День' => Column(
+          children: [
+            if (isSameCalendarDay(now, selectedCalendarDay)) TimeRail(now: now),
+            _dayCalendar(),
+          ],
+        ),
         _ => _calendarList(),
       },
       selectedDayTiles: selectedEvents.map(_calendarEventTile).toList(),
@@ -1796,6 +1808,7 @@ extension _DashboardCalendar on _DashboardState {
           : ListView.builder(
               itemCount: events.length,
               itemBuilder: (_, index) => DashboardReveal(
+                key: ValueKey(events[index]['id']),
                 delay: (index * .035).clamp(0, .3),
                 distance: 8,
                 duration: const Duration(milliseconds: 420),

@@ -387,3 +387,54 @@ class CalendarWeekColumn extends StatelessWidget {
     );
   }
 }
+
+class TimeRail extends StatelessWidget {
+  const TimeRail({super.key, required this.now});
+  final DateTime now;
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final fraction = (now.hour * 60 + now.minute) / 1440;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: [
+          const Text('00'),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                LinearProgressIndicator(
+                  value: fraction,
+                  minHeight: 2,
+                  color: accent,
+                  backgroundColor: accent.withValues(alpha: .15),
+                ),
+                Align(
+                  alignment: Alignment(2 * fraction - 1, 0),
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: accent,
+                      boxShadow: [BoxShadow(color: accent, blurRadius: 9)],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          const Text('24'),
+          const SizedBox(width: 16),
+          Text(
+            'Сейчас ${TimeOfDay.fromDateTime(now).format(context)}',
+            style: TextStyle(color: accent),
+          ),
+        ],
+      ),
+    );
+  }
+}

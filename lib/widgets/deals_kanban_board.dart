@@ -14,6 +14,8 @@ class DealsKanbanBoard extends StatelessWidget {
     required this.onAddDeal,
     required this.onOpenDeal,
     this.showToolbar = true,
+    this.onStage,
+    this.onOpenFrom,
   });
 
   static const statuses = [
@@ -30,6 +32,47 @@ class DealsKanbanBoard extends StatelessWidget {
   final bool canEdit, showToolbar;
   final VoidCallback onShowTable, onAddDeal;
   final ValueChanged<List<String>> onOpenDeal;
+  final void Function(List<String>, String, Rect)? onStage;
+  final void Function(List<String>, Rect)? onOpenFrom;
+  Widget _item(List<String> row, String status, double width) {
+    return Builder(
+      builder: (ctx) {
+        void open() {
+          final box = ctx.findRenderObject() as RenderBox;
+          if (onOpenFrom == null) {
+            onOpenDeal(row);
+            return;
+          }
+          onOpenFrom!(row, box.localToGlobal(Offset.zero) & box.size);
+        }
+
+        final card = _DealCard(
+          row: row,
+          status: status,
+          onTap: canEdit ? open : null,
+        );
+        if (!canEdit || onStage == null) return card;
+        return LongPressDraggable<List<String>>(
+          data: row,
+          delay: const Duration(milliseconds: 230),
+          childWhenDragging: Opacity(opacity: .25, child: card),
+          feedback: Material(
+            color: Colors.transparent,
+            child: SizedBox(
+              width: width - 20,
+              child: DashboardGlass(
+                surface: Theme.of(ctx).colorScheme.surface,
+                border: dealStatusColor(status),
+                tintOpacity: .88,
+                child: _DealCard(row: row, status: status),
+              ),
+            ),
+          ),
+          child: DashboardReveal(key: ObjectKey(row), distance: 8, child: card),
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -74,80 +117,95 @@ class DealsKanbanBoard extends StatelessWidget {
                       DashboardReveal(
                         delay: (index * .035).clamp(0, .25),
                         distance: 9,
-                        child: Container(
-                          width: columnWidth,
-                          margin: const EdgeInsets.only(right: 12),
-                          padding: const EdgeInsets.fromLTRB(10, 12, 10, 8),
-                          decoration: BoxDecoration(
-                            color: colors.onSurface.withValues(alpha: .035),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: colors.onSurface.withValues(alpha: .12),
-                            ),
+                        child: DragTarget<List<String>>(
+                          onWillAcceptWithDetails: (d) =>
+                              canEdit &&
+                              onStage != null &&
+                              rows.contains(d.data) &&
+                              !grouped[status]!.contains(d.data),
+                          onAcceptWithDetails: (d) => onStage!(
+                            d.data,
+                            status,
+                            d.offset & Size(columnWidth - 20, 110),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    width: 9,
-                                    height: 9,
-                                    decoration: BoxDecoration(
-                                      color: dealStatusColor(status),
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
+                          builder: (context, hover, _) => AnimatedContainer(
+                            duration: dashboardReduceMotion(context)
+                                ? Duration.zero
+                                : const Duration(milliseconds: 170),
+                            width: columnWidth,
+                            margin: const EdgeInsets.only(right: 12),
+                            padding: const EdgeInsets.fromLTRB(10, 12, 10, 8),
+                            decoration: BoxDecoration(
+                              color: hover.isEmpty
+                                  ? colors.onSurface.withValues(alpha: .035)
+                                  : dealStatusColor(
                                       status,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
+                                    ).withValues(alpha: .17),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: colors.onSurface.withValues(alpha: .12),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      width: 9,
+                                      height: 9,
+                                      decoration: BoxDecoration(
+                                        color: dealStatusColor(status),
+                                        shape: BoxShape.circle,
                                       ),
                                     ),
-                                  ),
-                                  Text(
-                                    '${grouped[status]!.length}',
-                                    style: TextStyle(
-                                      color: colors.onSurfaceVariant,
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        status,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Divider(
-                                height: 1,
-                                color: dealStatusColor(
-                                  status,
-                                ).withValues(alpha: .45),
-                              ),
-                              const SizedBox(height: 8),
-                              Expanded(
-                                child: grouped[status]!.isEmpty
-                                    ? Center(
-                                        child: Text(
-                                          'Нет сделок',
-                                          style: TextStyle(
-                                            color: colors.onSurfaceVariant,
-                                            fontSize: 12,
+                                    Text(
+                                      '${grouped[status]!.length}',
+                                      style: TextStyle(
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                Divider(
+                                  height: 1,
+                                  color: dealStatusColor(
+                                    status,
+                                  ).withValues(alpha: .45),
+                                ),
+                                const SizedBox(height: 8),
+                                Expanded(
+                                  child: grouped[status]!.isEmpty
+                                      ? Center(
+                                          child: Text(
+                                            'Нет сделок',
+                                            style: TextStyle(
+                                              color: colors.onSurfaceVariant,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        )
+                                      : ListView.builder(
+                                          itemCount: grouped[status]!.length,
+                                          itemBuilder: (context, i) => _item(
+                                            grouped[status]![i],
+                                            status,
+                                            columnWidth,
                                           ),
                                         ),
-                                      )
-                                    : ListView.builder(
-                                        itemCount: grouped[status]!.length,
-                                        itemBuilder: (context, i) => _DealCard(
-                                          row: grouped[status]![i],
-                                          status: status,
-                                          onTap: canEdit
-                                              ? () => onOpenDeal(
-                                                  grouped[status]![i],
-                                                )
-                                              : null,
-                                        ),
-                                      ),
-                              ),
-                            ],
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),

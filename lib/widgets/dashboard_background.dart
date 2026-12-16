@@ -1,4 +1,6 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'dashboard_glass.dart';
 
 enum DashboardBackground {
   prism('Призма', 0x506EAE, 0xC87952, 0x579786, _Pattern.ribbon),
@@ -32,7 +34,7 @@ enum DashboardBackground {
 
 enum _Pattern { ribbon, tide, orbit, prism, aurora }
 
-class DashboardAmbientBackdrop extends StatelessWidget {
+class DashboardAmbientBackdrop extends StatefulWidget {
   const DashboardAmbientBackdrop({
     super.key,
     this.background = DashboardBackground.prism,
@@ -41,13 +43,52 @@ class DashboardAmbientBackdrop extends StatelessWidget {
   final DashboardBackground background;
 
   @override
+  State<DashboardAmbientBackdrop> createState() => _AmbientState();
+}
+
+class _AmbientState extends State<DashboardAmbientBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final phase = AnimationController(vsync: this, upperBound: 2 * math.pi);
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final live =
+        context.dependOnInheritedWidgetOfExactType<MotionScope>()?.live ??
+        false;
+    if (live && !dashboardReduceMotion(context)) {
+      phase.repeat(
+        period: Duration(
+          seconds: CrmMotion.of(context) == CrmMotion.full ? 22 : 38,
+        ),
+      );
+    } else {
+      phase.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    phase.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return IgnorePointer(
       child: RepaintBoundary(
         child: ClipRect(
           child: CustomPaint(
-            painter: _BackgroundPainter(background, dark),
+            painter: _BackgroundPainter(
+              widget.background,
+              dark,
+              phase,
+              dashboardReduceMotion(context)
+                  ? 0
+                  : CrmMotion.of(context) == CrmMotion.full
+                  ? 1
+                  : .55,
+            ),
             child: const SizedBox.expand(),
           ),
         ),
@@ -57,7 +98,10 @@ class DashboardAmbientBackdrop extends StatelessWidget {
 }
 
 class _BackgroundPainter extends CustomPainter {
-  const _BackgroundPainter(this.background, this.dark);
+  _BackgroundPainter(this.background, this.dark, this.phase, this.strength)
+    : super(repaint: phase);
+  final Animation<double> phase;
+  final double strength;
   final DashboardBackground background;
   final bool dark;
 
@@ -99,7 +143,10 @@ class _BackgroundPainter extends CustomPainter {
         ? color.withValues(alpha: alpha)
         : Color.lerp(color, Colors.white, .45)!.withValues(alpha: alpha + .08);
     void light(double x, double y, double radius, Color tint) {
-      final center = Offset(size.width * x, size.height * y);
+      final center = Offset(
+        size.width * (x + .09 * strength * math.sin(phase.value + 4 * y)),
+        size.height * (y + .08 * strength * math.cos(phase.value + 5 * x)),
+      );
       final region = Rect.fromCircle(center: center, radius: breadth * radius);
       canvas.drawRect(
         bounds,
@@ -155,6 +202,7 @@ class _BackgroundPainter extends CustomPainter {
 
     final w = size.width;
     final h = size.height;
+    canvas.translate(0, h * .045 * strength * math.sin(phase.value));
     final edge = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = (size.shortestSide * .005).clamp(1.0, 3.0)
@@ -230,5 +278,7 @@ class _BackgroundPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BackgroundPainter oldDelegate) =>
-      oldDelegate.dark != dark || oldDelegate.background != background;
+      oldDelegate.strength != strength ||
+      oldDelegate.dark != dark ||
+      oldDelegate.background != background;
 }

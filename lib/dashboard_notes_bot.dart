@@ -6,6 +6,28 @@ part of 'main.dart';
 extension _DashboardNotesBot on _DashboardState {
   void _openGlobalSearch() {
     final results = <CrmSearchResult>[
+      if (_canEdit('calendar'))
+        CrmSearchResult(
+          'Новая запись',
+          'Действие',
+          'создать календарь',
+          () => unawaited(_editCalendarEvent(null, DateUtils.dateOnly(now))),
+        ),
+      if (_canEdit('deals'))
+        CrmSearchResult(
+          'Новая сделка',
+          'Действие',
+          'создать продажа',
+          _addManualDeal,
+        ),
+      for (var i = 0; i < pages.length; i++)
+        if (_canView(_pagePermissionArea(i)) && !hiddenSidebarPages.contains(i))
+          CrmSearchResult(
+            i == 0 ? 'Дашборд' : pages[i].title,
+            'Раздел',
+            'открыть',
+            () => _selectPage(i),
+          ),
       if (_canView('clients'))
         for (final client in clients)
           CrmSearchResult(

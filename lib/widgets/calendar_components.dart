@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'calendar_visuals.dart';
+import 'dashboard_glass.dart';
 
 class CalendarAppointmentInfoRow extends StatelessWidget {
   const CalendarAppointmentInfoRow({
@@ -207,9 +208,15 @@ class CalendarEventTile extends StatelessWidget {
     if (!canEdit) return target;
     return LongPressDraggable<Map<String, dynamic>>(
       data: event,
-      feedback: Material(
-        color: Colors.transparent,
-        child: SizedBox(width: 320, child: card()),
+      childWhenDragging: Opacity(opacity: .25, child: target),
+      feedback: DashboardReveal(
+        distance: -8,
+        duration: const Duration(milliseconds: 160),
+        child: Material(
+          borderRadius: BorderRadius.circular(18),
+          elevation: 12,
+          child: SizedBox(width: 320, child: card(highlighted: true)),
+        ),
       ),
       child: target,
     );

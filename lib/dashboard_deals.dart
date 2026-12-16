@@ -275,6 +275,7 @@ extension _DashboardDeals on _DashboardState {
 
     final workPhotos = <String>[];
     var pickingPhotos = false;
+    final submitKey = GlobalKey();
     var saving = false;
     String? saveError;
     Future<void>? routeTransition;
@@ -670,6 +671,7 @@ extension _DashboardDeals on _DashboardState {
                       .toSet()
                       .join(', '),
                 );
+                animateSavedButton(submitKey);
                 Navigator.pop(dialogContext, true);
               }
             }
@@ -1035,12 +1037,14 @@ extension _DashboardDeals on _DashboardState {
               spacing: 8,
               children: [
                 if (saveError != null)
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      saveError!,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.error,
+                  MotionError(
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        saveError!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.error,
+                        ),
                       ),
                     ),
                   ),
@@ -1080,6 +1084,7 @@ extension _DashboardDeals on _DashboardState {
                           child: const Text('Отмена'),
                         ),
                         FilledButton.icon(
+                          key: submitKey,
                           onPressed: saving || pickingPhotos ? null : submit,
                           icon: saving
                               ? const SizedBox(
@@ -1640,9 +1645,16 @@ extension _DashboardDeals on _DashboardState {
     onShowTable: () => setState(() => dealsKanban = false),
     onAddDeal: () => unawaited(_addManualDeal()),
     onOpenDeal: _editDealRow,
+    onOpenFrom: (row, origin) => _editDealRow(row, origin: origin),
+    onStage: (row, status, origin) =>
+        _editDealRow(row, origin: origin, proposedStatus: status),
   );
 
-  Future<void> _editDealRow(List<String> row) async {
+  Future<void> _editDealRow(
+    List<String> row, {
+    Rect? origin,
+    String? proposedStatus,
+  }) async {
     if (row.isNotEmpty && _isDateLocked(row.first)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1670,6 +1682,7 @@ extension _DashboardDeals on _DashboardState {
       _DashboardState.dealHeaders.length,
       (i) => TextEditingController(text: displayValue(i)),
     );
+    if (proposedStatus != null) fields[16].text = proposedStatus;
     final oldShares = readPerformerShares(row);
     final performerOptions = <String, String>{
       for (final profile in userProfiles)
@@ -1718,16 +1731,19 @@ extension _DashboardDeals on _DashboardState {
         row[16] != 'Выполнен' &&
         fields[16].text == 'Выполнен' &&
         !contentDrafts.any((draft) => draft.id == draftId);
-    final saved = await showDialog<bool>(
-      barrierDismissible: false,
+    final saved = await showDealWindow<bool>(
       context: context,
-      animationStyle: dashboardDialogMotion(context),
+      origin: origin,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, refresh) => PopScope(
           canPop: !busy,
           child: DashboardAlertDialog(
             width: 680,
-            title: const Text('Редактировать сделку'),
+            title: Text(
+              proposedStatus == null
+                  ? 'Редактировать сделку'
+                  : 'Перенести в «$proposedStatus»',
+            ),
             content: SizedBox(
               width: 620,
               height: 520,
@@ -2016,6 +2032,11 @@ extension _DashboardDeals on _DashboardState {
         }
         return;
       }
+      if (mounted)
+        showSavedFeedback(
+          context,
+          updated[16] == 'Выполнен' ? 'Сделка закрыта' : 'Сделка сохранена',
+        );
       if (oldStatus != updated[16]) {
         _audit(
           'Статус изменён',

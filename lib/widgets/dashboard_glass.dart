@@ -1,8 +1,38 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+enum CrmMotion {
+  minimal('Минимум'),
+  standard('Обычно'),
+  full('Максимум');
+
+  const CrmMotion(this.label);
+  final String label;
+  static const key = 'crm_motion';
+  static final current = ValueNotifier(CrmMotion.standard);
+  static CrmMotion of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MotionScope>()?.level ??
+      standard;
+}
+
+class MotionScope extends InheritedWidget {
+  const MotionScope({
+    super.key,
+    this.live = false,
+    required this.level,
+    required super.child,
+  });
+  final bool live;
+  final CrmMotion level;
+  @override
+  bool updateShouldNotify(MotionScope oldWidget) =>
+      oldWidget.level != level || oldWidget.live != live;
+}
+
 bool dashboardReduceMotion(BuildContext context) =>
+    CrmMotion.of(context) == CrmMotion.minimal ||
     MediaQuery.disableAnimationsOf(context) ||
     MediaQuery.accessibleNavigationOf(context);
 
@@ -156,7 +186,18 @@ class _DashboardGlassState extends State<DashboardGlass>
         onPointerMove: (event) => _lightAt(event.localPosition),
         onPointerUp: (_) => _dim(),
         onPointerCancel: (_) => _dim(),
-        child: glass,
+        child: AnimatedBuilder(
+          animation: _shine,
+          child: glass,
+          builder: (_, child) => Transform.translate(
+            offset: Offset(
+              0,
+              -_shine.value *
+                  (CrmMotion.of(context) == CrmMotion.full ? 3 : 1.2),
+            ),
+            child: child,
+          ),
+        ),
       ),
     );
   }
@@ -260,7 +301,12 @@ class DashboardReveal extends StatelessWidget {
       curve: Interval(delay, 1, curve: Curves.easeOutCubic),
       child: child,
       builder: (context, amount, child) => Transform.translate(
-        offset: Offset(0, distance * (1 - amount)),
+        offset: Offset(
+          0,
+          distance *
+              (CrmMotion.of(context) == CrmMotion.full ? 1.65 : 1) *
+              (1 - amount),
+        ),
         transformHitTests: false,
         child: Opacity(opacity: .25 + .75 * amount, child: child),
       ),
@@ -316,4 +362,124 @@ class _DashboardPressMotionState extends State<DashboardPressMotion> {
       child: button,
     );
   }
+}
+
+class MotionError extends StatelessWidget {
+  const MotionError({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    if (dashboardReduceMotion(context)) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 260),
+      child: child,
+      builder: (_, x, child) => Transform.translate(
+        offset: Offset(6 * (1 - x) * math.sin(5 * math.pi * x), 0),
+        child: child,
+      ),
+    );
+  }
+}
+
+class GlassSkeleton extends StatelessWidget {
+  const GlassSkeleton({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.onSurface;
+    return Semantics(
+      label: 'Загрузка данных',
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: -1.6, end: 1.6),
+        duration: dashboardReduceMotion(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 1650),
+        builder: (_, x, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 9,
+          children: [
+            for (final width in [1.0, .72, .44])
+              FractionallySizedBox(
+                widthFactor: width,
+                child: Container(
+                  height: 12,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(9),
+                    gradient: LinearGradient(
+                      begin: Alignment(x - .5, 0),
+                      end: Alignment(x + .5, 0),
+                      colors: [
+                        color.withValues(alpha: .07),
+                        color.withValues(alpha: .2),
+                        color.withValues(alpha: .07),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Continue the saved button's animation as the form route closes.
+void animateSavedButton(GlobalKey key) {
+  final context = key.currentContext;
+  if (context == null || dashboardReduceMotion(context)) return;
+  final box = context.findRenderObject();
+  if (box is! RenderBox || !box.hasSize) return;
+  final overlay = Overlay.of(context);
+  final rect =
+      box.localToGlobal(
+        Offset.zero,
+        ancestor: overlay.context.findRenderObject(),
+      ) &
+      box.size;
+  final colors = Theme.of(context).colorScheme;
+  late final OverlayEntry entry;
+  entry = OverlayEntry(
+    builder: (_) => Positioned.fromRect(
+      rect: rect,
+      child: IgnorePointer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 620),
+          onEnd: () {
+            entry.remove();
+            entry.dispose();
+          },
+          builder: (_, t, _) {
+            final p = Curves.easeOutCubic.transform((t * 2.5).clamp(0, 1));
+            return Center(
+              child: Opacity(
+                opacity: 1 - ((t - .65) / .35).clamp(0, 1),
+                child: Container(
+                  width: rect.width + (rect.height - rect.width) * p,
+                  height: rect.height,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(rect.height / 2),
+                    color: Color.lerp(
+                      colors.primary,
+                      const Color(0xff26765c),
+                      p,
+                    ),
+                  ),
+                  child: Transform.scale(
+                    scale: p,
+                    child: Icon(
+                      Icons.check_rounded,
+                      color: Color.lerp(colors.onPrimary, Colors.white, p),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    ),
+  );
+  overlay.insert(entry);
 }

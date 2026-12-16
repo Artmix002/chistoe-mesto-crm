@@ -7,9 +7,18 @@ extension _DashboardPreferences on _DashboardState {
   Future<void> _loadPrefs() async {
     prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
+    final motion = prefs.getString(CrmMotion.key);
+    CrmMotion.current.value =
+        CrmMotion.values.where((v) => v.name == motion).firstOrNull ??
+        CrmMotion.standard;
     dashboardBackground = DashboardBackground.fromPreference(
       prefs.getString(DashboardBackground.preferenceKey),
     );
+    blockOrder = {
+      ...?prefs.getStringList('dashboard_blocks')?.where(blockOrder.contains),
+      ...blockOrder,
+    }.toList();
+    compactBlocks = prefs.getStringList('dashboard_half_width')?.toSet() ?? {};
     final savedSeries = prefs.getStringList('dashboard_chart_series');
     if (savedSeries != null) {
       dashboardChartSeries = OverviewSeries.values

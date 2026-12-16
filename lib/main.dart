@@ -157,7 +157,7 @@ void main() {
     );
     return false;
   };
-  runApp(const CleanPlaceApp());
+  runApp(const CleanPlaceApp(liveBackground: true));
 }
 
 class _AvitoListingImport {
@@ -212,7 +212,8 @@ class _AvitoListingImport {
 }
 
 class CleanPlaceApp extends StatefulWidget {
-  const CleanPlaceApp({super.key});
+  const CleanPlaceApp({super.key, this.liveBackground = false});
+  final bool liveBackground;
 
   @override
   State<CleanPlaceApp> createState() => _CleanPlaceAppState();
@@ -227,6 +228,24 @@ class _CleanPlaceAppState extends State<CleanPlaceApp> {
     final onAccent = darkMode ? const Color(0xFF271507) : Colors.white;
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+      builder: (context, child) => ValueListenableBuilder<CrmMotion>(
+        valueListenable: CrmMotion.current,
+        child: child,
+        builder: (context, level, child) {
+          final media = MediaQuery.of(context);
+          return MotionScope(
+            live: widget.liveBackground,
+            level: level,
+            child: MediaQuery(
+              data: media.copyWith(
+                disableAnimations:
+                    media.disableAnimations || level == CrmMotion.minimal,
+              ),
+              child: child!,
+            ),
+          );
+        },
+      ),
       title: AppConstants.appName,
       locale: const Locale('ru'),
       supportedLocales: const [Locale('ru'), Locale('en')],
@@ -623,6 +642,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   static const _hiddenDealColumns = {8, 10};
   Set<int> visibleDealCols = {0, 1, 2, 4, 5, 6, 9, 11, 12, 13, 14, 15, 16};
   double dealColWidth = 120;
+  List<String> blockOrder = ['metrics', 'chart', 'services', 'insights'];
+  Set<String> compactBlocks = {};
   DashboardBackground dashboardBackground = DashboardBackground.prism;
   Set<OverviewSeries> dashboardChartSeries = const {
     OverviewSeries.revenue,
@@ -1091,43 +1112,55 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
     final allowed = _firstVisiblePage();
     if (!_canView(_pagePermissionArea(selected))) selected = allowed;
-    return DashboardShell(
-      darkMode: widget.darkMode,
-      sidebarCollapsed: sidebarCollapsed,
-      sidebar: _sidebar(),
-      title:
-          _availableUpdate != null &&
-              currentBuild > 0 &&
-              _availableUpdate!.build > currentBuild
-          ? '${selected == 0 ? 'Дашборд' : pages[selected].title} · Доступно обновление'
-          : selected == 0
-          ? 'Дашборд'
-          : pages[selected].title,
-      now: now,
-      hasUnreadNotifications: notifications.any((item) => !item.read),
-      onOpenNotifications: _showNotificationCenter,
-      selectedPage: selected,
-      background: dashboardBackground,
-      mobileDestinations: _mobileDestinations(),
-      onPageSelected: _selectPage,
-      headerControl: selected == 0
-          ? OverviewPeriodPicker(
-              selected: dashboardPeriod,
-              dateRange: _dashboardFrom == null || _dashboardTo == null
-                  ? null
-                  : '${_formatCrmDate(_dashboardFrom!)} — ${_formatCrmDate(_dashboardTo!)}',
-              options: _dashboardPeriods,
-              onChanged: (value) {
-                if (value == 'Диапазон') {
-                  unawaited(_selectDashboardRange());
-                  return;
-                }
-                setState(() => dashboardPeriod = value);
-              },
-            )
-          : null,
-      bodyHandlesScrolling: selected == 5 || selected == 10,
-      body: _pageBody(),
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+            _openGlobalSearch,
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+            _openGlobalSearch,
+      },
+      child: Focus(
+        autofocus: true,
+        child: DashboardShell(
+          darkMode: widget.darkMode,
+          sidebarCollapsed: sidebarCollapsed,
+          sidebar: _sidebar(),
+          title:
+              _availableUpdate != null &&
+                  currentBuild > 0 &&
+                  _availableUpdate!.build > currentBuild
+              ? '${selected == 0 ? 'Дашборд' : pages[selected].title} · Доступно обновление'
+              : selected == 0
+              ? 'Дашборд'
+              : pages[selected].title,
+          now: now,
+          syncing: pendingChangesSyncing,
+          hasUnreadNotifications: notifications.any((item) => !item.read),
+          onOpenNotifications: _showNotificationCenter,
+          selectedPage: selected,
+          background: dashboardBackground,
+          mobileDestinations: _mobileDestinations(),
+          onPageSelected: _selectPage,
+          headerControl: selected == 0
+              ? OverviewPeriodPicker(
+                  selected: dashboardPeriod,
+                  dateRange: _dashboardFrom == null || _dashboardTo == null
+                      ? null
+                      : '${_formatCrmDate(_dashboardFrom!)} — ${_formatCrmDate(_dashboardTo!)}',
+                  options: _dashboardPeriods,
+                  onChanged: (value) {
+                    if (value == 'Диапазон') {
+                      unawaited(_selectDashboardRange());
+                      return;
+                    }
+                    setState(() => dashboardPeriod = value);
+                  },
+                )
+              : null,
+          bodyHandlesScrolling: selected == 5 || selected == 10,
+          body: _pageBody(),
+        ),
+      ),
     );
   }
 
@@ -1312,17 +1345,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
     };
     final monthStart = DateTime(now.year, now.month);
-    final previousStart = DateTime(now.year, now.month - 1);
-    final previousEnd = DateTime(now.year, now.month, 0);
-    final previousDeals = typedDeals
-        .where(
-          (deal) => isDateWithinPeriod(
-            deal.date,
-            from: previousStart,
-            to: previousEnd,
-          ),
-        )
-        .toList();
+    final previous = previousDashboardPeriod(_dashboardFrom, _dashboardTo);
+    final previousDeals = previous == null
+        ? <Deal>[]
+        : typedDeals
+              .where(
+                (deal) => isDateWithinPeriod(
+                  deal.date,
+                  from: previous.start,
+                  to: previous.end,
+                ),
+              )
+              .toList();
     final selectedClients = deals
         .map((deal) => deal.clientId)
         .where((id) => id.isNotEmpty)
@@ -1338,6 +1372,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         .toSet();
     final returning = selectedClients.where(oldClients.contains).length;
     return OverviewDashboard(
+      order: blockOrder,
+      compact: compactBlocks,
+      onLayout: (order, compact) {
+        setState(() {
+          blockOrder = order;
+          compactBlocks = compact;
+        });
+        unawaited(prefs.setStringList('dashboard_blocks', order));
+        unawaited(
+          prefs.setStringList('dashboard_half_width', compact.toList()),
+        );
+      },
       onSearch: _openGlobalSearch,
       insights: DashboardInsights(
         current: deals,
@@ -1387,6 +1433,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             title: metric.label,
             value: formatRubles(totals[metric]!),
             amount: totals[metric],
+            subtitle: metricChange(
+              totals[metric]!,
+              previousDeals.fold<double>(
+                0,
+                (sum, deal) => sum + metric.value(deal),
+              ),
+            ),
             icon: metric.icon,
             onTap: () => unawaited(
               metric == OverviewSeries.payroll

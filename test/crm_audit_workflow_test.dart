@@ -103,6 +103,21 @@ void main() {
     expect(find.text('Текущий месяц'), findsOneWidget);
     expect(find.text('На выбранный период план не задан.'), findsOneWidget);
     expect(find.text('Быстрые действия'), findsNothing);
+    for (final modifier in [
+      LogicalKeyboardKey.controlLeft,
+      LogicalKeyboardKey.metaLeft,
+    ]) {
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+      expect(find.text('Действие'), findsNWidgets(2));
+      await tester.enterText(find.byType(TextField).last, 'Volvo');
+      await tester.pumpAndSettle();
+      expect(find.text('Постоянный клиент'), findsOneWidget);
+      await tester.tap(find.text('Закрыть'));
+      await tester.pumpAndSettle();
+    }
     await tester.binding.setSurfaceSize(const Size(390, 844));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ещё'));

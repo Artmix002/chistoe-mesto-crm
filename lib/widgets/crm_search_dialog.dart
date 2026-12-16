@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'dashboard_dialog.dart';
+import 'dashboard_glass.dart';
 
 class CrmSearchResult {
   const CrmSearchResult(this.title, this.subtitle, this.keywords, this.onOpen);
@@ -27,7 +28,10 @@ class _CrmSearchDialogState extends State<CrmSearchDialog> {
       query,
     ).split(RegExp(r'\s+')).where((s) => s.isNotEmpty);
     final matches = query.trim().isEmpty
-        ? <CrmSearchResult>[]
+        ? widget.results
+              .where((r) => r.subtitle == 'Действие' || r.subtitle == 'Раздел')
+              .take(6)
+              .toList()
         : widget.results
               .where(
                 (r) => terms.every(
@@ -48,22 +52,37 @@ class _CrmSearchDialogState extends State<CrmSearchDialog> {
           TextField(
             autofocus: true,
             decoration: const InputDecoration(
-              labelText: 'Клиент, телефон, автомобиль или сделка',
+              labelText: 'Поиск клиентов, авто, сделок и действий',
               prefixIcon: Icon(Icons.search),
             ),
+            onSubmitted: (_) {
+              if (matches.isEmpty) return;
+              Navigator.pop(context);
+              matches.first.onOpen();
+            },
             onChanged: (value) => setState(() => query = value),
           ),
           const SizedBox(height: 12),
           if (query.trim().isNotEmpty && matches.isEmpty)
             const Text('Ничего не найдено'),
           for (final result in matches)
-            ListTile(
-              title: Text(result.title),
-              subtitle: Text(result.subtitle),
-              onTap: () {
-                Navigator.pop(context);
-                result.onOpen();
-              },
+            DashboardReveal(
+              key: ObjectKey(result),
+              distance: 6,
+              duration: const Duration(milliseconds: 220),
+              child: ListTile(
+                leading: Icon(switch (result.subtitle) {
+                  'Действие' => Icons.add_circle_outline,
+                  'Раздел' => Icons.arrow_outward,
+                  _ => Icons.search,
+                }),
+                title: Text(result.title),
+                subtitle: Text(result.subtitle),
+                onTap: () {
+                  Navigator.pop(context);
+                  result.onOpen();
+                },
+              ),
             ),
         ],
       ),

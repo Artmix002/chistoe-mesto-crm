@@ -40,10 +40,16 @@ class OverviewDashboard extends StatelessWidget {
     this.services,
     this.insights,
     this.onSearch,
+    this.order = const ['metrics', 'chart', 'services', 'insights'],
+    this.compact = const {},
+    this.onLayout,
     this.onOpenBusinessAccount,
     this.businessBalance,
   });
 
+  final List<String> order;
+  final Set<String> compact;
+  final void Function(List<String>, Set<String>)? onLayout;
   final List<OverviewMetric> metrics;
   final bool loading;
   final Color surfaceColor;
@@ -85,7 +91,9 @@ class OverviewDashboard extends StatelessWidget {
             ? (width * .255).clamp(280.0, 340.0)
             : width;
         final analyticsWidth = split ? width - workspaceWidth - 16 : width;
-        final columns = analyticsWidth >= 650 * scale
+        final columns =
+            analyticsWidth >= 650 * scale &&
+                !(compact.contains("metrics") && analyticsWidth >= 760 * scale)
             ? 4
             : analyticsWidth >= 310 * scale
             ? 2
@@ -170,49 +178,51 @@ class OverviewDashboard extends StatelessWidget {
               action('Новая сделка', onNewDeal!, delay: .16),
           ],
         );
-        final analytics = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (onSearch != null)
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: onSearch,
-                  icon: const Icon(Icons.search_rounded),
-                  label: const Text('Поиск по CRM'),
-                ),
-              ),
-            for (var start = 0; start < metrics.length; start += columns) ...[
-              if (start > 0) SizedBox(height: gap),
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: gap,
-                  children: [
-                    for (var index = start; index < start + columns; index++)
-                      Expanded(
-                        child: index < metrics.length
-                            ? DashboardReveal(
-                                delay: .04 + .065 * (index % 4),
-                                distance: 12,
-                                child: card(metrics[index]),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            if (chart != null) ...[
-              const SizedBox(height: 12),
-              DashboardReveal(delay: .24, distance: 12, child: chart!),
-            ],
-            if (services != null) ...[
-              const SizedBox(height: 12),
-              DashboardReveal(delay: .36, distance: 10, child: services!),
-            ],
-            if (insights != null) ...[const SizedBox(height: 12), insights!],
-          ],
+        final analytics = _DashboardLayout(
+          order: order,
+          compact: compact,
+          onLayout: onLayout,
+          onSearch: onSearch,
+          width: analyticsWidth,
+          scale: scale,
+          blocks: {
+            'metrics': Column(
+              children: [
+                for (
+                  var start = 0;
+                  start < metrics.length;
+                  start += columns
+                ) ...[
+                  if (start > 0) SizedBox(height: gap),
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: gap,
+                      children: [
+                        for (
+                          var index = start;
+                          index < start + columns;
+                          index++
+                        )
+                          Expanded(
+                            child: index < metrics.length
+                                ? DashboardReveal(
+                                    delay: .04 + .065 * (index % 4),
+                                    distance: 12,
+                                    child: card(metrics[index]),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            if (chart != null) 'chart': chart!,
+            if (services != null) 'services': services!,
+            if (insights != null) 'insights': insights!,
+          },
         );
 
         final operations = Column(
@@ -275,12 +285,7 @@ class OverviewDashboard extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (loading)
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 1.5),
-                ),
+              if (loading) const GlassSkeleton(),
             ],
           ],
         );
@@ -543,7 +548,10 @@ class OverviewPeriodPicker extends StatelessWidget {
                       if (!iconOnly) ...[
                         Flexible(
                           child: Text(
-                            _periodLabel(selected),
+                            constraints.maxWidth <= 160 &&
+                                    selected == 'Текущий месяц'
+                                ? 'Этот месяц'
+                                : _periodLabel(selected),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -664,6 +672,151 @@ class _PeriodOption extends StatelessWidget {
           child: child,
         ),
       ),
+    );
+  }
+}
+
+class _DashboardLayout extends StatefulWidget {
+  const _DashboardLayout({
+    required this.order,
+    required this.compact,
+    required this.onLayout,
+    required this.onSearch,
+    required this.blocks,
+    required this.width,
+    required this.scale,
+  });
+  final List<String> order;
+  final Set<String> compact;
+  final void Function(List<String>, Set<String>)? onLayout;
+  final VoidCallback? onSearch;
+  final Map<String, Widget> blocks;
+  final double width, scale;
+  @override
+  State<_DashboardLayout> createState() => _DashboardLayoutState();
+}
+
+class _DashboardLayoutState extends State<_DashboardLayout> {
+  bool editing = false;
+  static const labels = {
+    'metrics': 'Показатели',
+    'chart': 'График',
+    'services': 'Услуги',
+    'insights': 'Аналитика',
+  };
+  @override
+  Widget build(BuildContext context) {
+    final wide = widget.width >= 760 * widget.scale;
+    final duration = dashboardReduceMotion(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 300);
+    final order = widget.order.where(widget.blocks.containsKey).toList();
+    Widget block(String id) {
+      final narrow = widget.compact.contains(id);
+      final content = DashboardReveal(
+        delay: .055 * order.indexOf(id),
+        distance: 10,
+        child: widget.blocks[id]!,
+      );
+      return DragTarget<String>(
+        key: ValueKey(id),
+        onWillAcceptWithDetails: (d) =>
+            editing && order.contains(d.data) && d.data != id,
+        onAcceptWithDetails: (d) {
+          final next = widget.order.toList();
+          final index = next.indexOf(id);
+          next.remove(d.data);
+          next.insert(index, d.data);
+          widget.onLayout!(next, widget.compact);
+        },
+        builder: (context, hover, _) => AnimatedContainer(
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          width: narrow && wide ? (widget.width - 12) / 2 : widget.width,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            color: hover.isEmpty
+                ? Colors.transparent
+                : Theme.of(context).colorScheme.primary.withValues(alpha: .2),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (editing)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Draggable<String>(
+                        data: id,
+                        feedback: Material(
+                          elevation: 8,
+                          borderRadius: BorderRadius.circular(18),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Text(labels[id]!),
+                          ),
+                        ),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.grab,
+                          child: Row(
+                            children: [
+                              const Icon(Icons.drag_indicator),
+                              Expanded(child: Text(labels[id]!)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (wide)
+                      IconButton(
+                        tooltip: narrow
+                            ? 'На всю ширину'
+                            : 'На половину ширины',
+                        icon: Icon(
+                          narrow ? Icons.open_in_full : Icons.close_fullscreen,
+                        ),
+                        onPressed: () {
+                          final next = widget.compact.toSet();
+                          if (!next.remove(id)) next.add(id);
+                          widget.onLayout!(widget.order, next);
+                        },
+                      ),
+                  ],
+                ),
+              content,
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.onSearch != null || widget.onLayout != null)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (widget.onSearch != null)
+                Flexible(
+                  child: TextButton.icon(
+                    onPressed: widget.onSearch,
+                    icon: const Icon(Icons.search_rounded),
+                    label: const Text('Поиск по CRM'),
+                  ),
+                ),
+              if (widget.onLayout != null)
+                IconButton(
+                  tooltip: editing ? 'Готово' : 'Настроить дашборд',
+                  onPressed: () => setState(() => editing = !editing),
+                  icon: Icon(
+                    editing ? Icons.check : Icons.dashboard_customize_outlined,
+                  ),
+                ),
+            ],
+          ),
+        Wrap(spacing: 12, runSpacing: 12, children: order.map(block).toList()),
+      ],
     );
   }
 }

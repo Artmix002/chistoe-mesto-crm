@@ -234,7 +234,10 @@ class CalendarWorkspace extends StatelessWidget {
                     ),
                     const SizedBox(height: 10),
                     CalendarMotionSwitcher(
-                      valueKey: _formatDay(selectedDay),
+                      valueKey: (
+                        _formatDay(selectedDay),
+                        selectedDayEventCount,
+                      ),
                       child: selectedDayTiles.isEmpty
                           ? const CalendarEmptyState(
                               message: 'На выбранный день записей нет',

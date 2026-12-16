@@ -1,3 +1,4 @@
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 
 import 'dashboard_glass.dart';
@@ -77,18 +78,42 @@ class DashboardDialog extends StatelessWidget {
         ),
       ),
     );
+    final route = ModalRoute.of(context)?.animation;
+    final lens =
+        !dashboardReduceMotion(context) && !MediaQuery.highContrastOf(context);
+    final glass = DashboardGlass(
+      surface: colors.surface,
+      border: colors.outlineVariant,
+      cornerRadius: 24,
+      child: Theme(data: dialogTheme, child: child),
+    );
     return Dialog(
       insetPadding: insetPadding,
       constraints: constraints,
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
-      child: DashboardGlass(
-        surface: colors.surface,
-        border: colors.outlineVariant,
-        cornerRadius: 24,
-        child: Theme(data: dialogTheme, child: child),
-      ),
+      child: !lens || route == null
+          ? glass
+          : AnimatedBuilder(
+              animation: route,
+              child: glass,
+              builder: (_, panel) {
+                final angle = route.value * (1 - route.value) * 4;
+                if (angle <= 0) return panel!;
+                final matrix = Matrix4.translationValues(0, angle * 9, 0);
+                return ClipRRect(
+                  borderRadius: BorderRadius.circular(24),
+                  child: BackdropFilter(
+                    filter: ImageFilter.matrix(
+                      matrix.storage,
+                      filterQuality: FilterQuality.low,
+                    ),
+                    child: panel,
+                  ),
+                );
+              },
+            ),
     );
   }
 }
@@ -161,4 +186,68 @@ class DashboardAlertDialog extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<T?> showDealWindow<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  Rect? origin,
+}) {
+  final reduced = dashboardReduceMotion(context);
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: false,
+    barrierColor: Colors.black38,
+    transitionDuration: reduced
+        ? Duration.zero
+        : const Duration(milliseconds: 390),
+    pageBuilder: (context, _, _) => SafeArea(child: builder(context)),
+    transitionBuilder: (context, animation, _, child) {
+      if (reduced) return child;
+      final t = Curves.easeOutCubic.transform(animation.value);
+      final viewport = MediaQuery.sizeOf(context);
+      final travel = origin == null
+          ? const Offset(0, 22)
+          : origin.center - viewport.center(Offset.zero);
+      final start = origin == null ? .92 : (origin.width / 680).clamp(.24, .75);
+      return BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 6 * t, sigmaY: 6 * t),
+        child: Transform.translate(
+          offset: travel * (1 - t),
+          child: Transform.scale(
+            scale: start + (1 - start) * t,
+            child: Opacity(opacity: t, child: child),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+void showSavedFeedback(BuildContext context, String message) {
+  final reduced = dashboardReduceMotion(context);
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      duration: const Duration(milliseconds: 1600),
+      behavior: SnackBarBehavior.floating,
+      content: Row(
+        children: [
+          TweenAnimationBuilder<double>(
+            duration: reduced
+                ? Duration.zero
+                : const Duration(milliseconds: 450),
+            curve: Curves.easeOutBack,
+            tween: Tween(begin: 0, end: 1),
+            builder: (_, t, child) => Transform.scale(scale: t, child: child),
+            child: const Icon(
+              Icons.check_circle_rounded,
+              color: Color(0xff79d3b3),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Text(message)),
+        ],
+      ),
+    ),
+  );
 }

@@ -55,6 +55,7 @@ class SettingsPage extends StatelessWidget {
     this.aiConfigured = false,
     this.dashboardBackground = DashboardBackground.prism,
     this.onDashboardBackgroundChanged,
+    this.onMotionChanged,
     this.hiddenSidebarPages = const {},
     this.canViewSidebarPage,
     this.onSidebarPageVisibleChanged,
@@ -98,6 +99,7 @@ class SettingsPage extends StatelessWidget {
   final Future<void> Function()? onSetupAi;
   final bool aiConfigured;
   final DashboardBackground dashboardBackground;
+  final ValueChanged<CrmMotion>? onMotionChanged;
   final ValueChanged<DashboardBackground>? onDashboardBackgroundChanged;
   final Set<int> hiddenSidebarPages;
   final bool Function(int)? canViewSidebarPage;
@@ -242,6 +244,32 @@ class SettingsPage extends StatelessWidget {
                 ),
               ],
             ),
+            if (onMotionChanged != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Интенсивность анимаций'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final level in CrmMotion.values)
+                          ChoiceChip(
+                            label: Text(level.label),
+                            selected: CrmMotion.of(context) == level,
+                            onSelected: (_) => onMotionChanged!(level),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             if (onDashboardBackgroundChanged != null) ...[
               const SizedBox(height: 12),
               _SettingsAction(
@@ -821,7 +849,10 @@ class _BackgroundPreview extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          DashboardAmbientBackdrop(background: background),
+          TickerMode(
+            enabled: false,
+            child: DashboardAmbientBackdrop(background: background),
+          ),
           if (selected)
             PositionedDirectional(
               top: 5,

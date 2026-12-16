@@ -7,6 +7,40 @@ import '../finance.dart';
 import '../models.dart';
 import 'dashboard_glass.dart';
 
+({DateTime start, DateTime end})? previousDashboardPeriod(
+  DateTime? from,
+  DateTime? to,
+) {
+  if (from == null || to == null || to.isBefore(from)) return null;
+  final end = DateTime(from.year, from.month, from.day - 1);
+  if (from.day == 1 &&
+      to.year == from.year &&
+      to.month == from.month &&
+      to.day == DateTime(from.year, from.month + 1, 0).day) {
+    return (start: DateTime(from.year, from.month - 1), end: end);
+  }
+  final days =
+      DateTime.utc(
+        to.year,
+        to.month,
+        to.day,
+      ).difference(DateTime.utc(from.year, from.month, from.day)).inDays +
+      1;
+  return (start: DateTime(from.year, from.month, from.day - days), end: end);
+}
+
+String? metricChange(double current, double previous) {
+  if (!previous.isFinite || !current.isFinite || previous == 0) return null;
+  final change = (current - previous) / previous.abs() * 100;
+  if (!change.isFinite) return null;
+  final amount = change.abs() < .5 && change != 0
+      ? '<1'
+      : change.abs().round().toString();
+  return change == 0
+      ? 'Без изменений'
+      : '${change > 0 ? '↑' : '↓'} $amount% за период';
+}
+
 enum OverviewSeries {
   revenue('Выручка', Icons.payments_outlined),
   profit('Чистая прибыль', Icons.trending_up),
@@ -78,6 +112,19 @@ class _OverviewChartState extends State<OverviewChart>
   };
   late final _repaint = Listenable.merge([_reveal, ..._lineOpacity.values]);
   bool? _reduceMotion;
+  List<List<double>> _last = const [], _origin = const [];
+  double _sample(List<List<double>> values, double fraction, int metric) {
+    final x = fraction * (values.length - 1);
+    final a = values[x.floor()][metric];
+    return a + (values[x.ceil()][metric] - a) * (x - x.floor());
+  }
+
+  double _heightAt(double fraction, int metric) {
+    final end = _sample(_last, fraction, metric);
+    if (_origin.isEmpty || _reveal.isCompleted) return end;
+    final start = _sample(_origin, fraction, metric);
+    return start + (end - start) * Curves.easeOutCubic.transform(_reveal.value);
+  }
 
   @override
   void didChangeDependencies() {
@@ -103,6 +150,13 @@ class _OverviewChartState extends State<OverviewChart>
     super.didUpdateWidget(oldWidget);
     if (widget.from != oldWidget.from || widget.to != oldWidget.to) {
       _selected = null;
+      _origin = [
+        for (var i = 0; i < _last.length; i++)
+          [
+            for (final m in OverviewSeries.values)
+              _heightAt(i / math.max(1, _last.length - 1), m.index),
+          ],
+      ];
       if (_reduceMotion == false) _reveal.forward(from: 0);
     } else if (oldWidget.deals.isEmpty &&
         widget.deals.isNotEmpty &&
@@ -194,6 +248,10 @@ class _OverviewChartState extends State<OverviewChart>
     final tick = ((high - low) / 3 / magnitude).ceil().clamp(1, 10) * magnitude;
     final min = (low / tick).floor() * tick;
     final max = math.max(min + tick, (high / tick).ceil() * tick);
+    _last = [
+      for (final p in points.take(visible))
+        [for (final v in p.totals) ((max - v) / (max - min)).toDouble()],
+    ];
     final axis = [for (num value = max; value >= min; value -= tick) value];
     final smallText = theme.textTheme.labelSmall?.copyWith(
       color: colors.onSurfaceVariant,
@@ -236,7 +294,15 @@ class _OverviewChartState extends State<OverviewChart>
             children: [
               for (final metric in OverviewSeries.values)
                 FilterChip(
-                  label: Text(metric.label),
+                  label: Text(
+                    metric.label,
+                    style: TextStyle(
+                      color: colors.onSurface,
+                      fontWeight: widget.series.contains(metric)
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                    ),
+                  ),
                   avatar: Icon(
                     Icons.circle,
                     size: 9,
@@ -353,6 +419,9 @@ class _OverviewChartState extends State<OverviewChart>
                                           : () => select(active - 1),
                                       child: CustomPaint(
                                         painter: _TrendPainter(
+                                          heightAt: _origin.isEmpty
+                                              ? null
+                                              : _heightAt,
                                           points: points,
                                           visible: visible,
                                           active: active,
@@ -463,6 +532,7 @@ class _ChartPoint {
 
 class _TrendPainter extends CustomPainter {
   _TrendPainter({
+    required this.heightAt,
     required this.points,
     required this.visible,
     required this.active,
@@ -474,6 +544,7 @@ class _TrendPainter extends CustomPainter {
     required this.max,
     required this.gridRows,
   }) : super(repaint: repaint);
+  final double Function(double, int)? heightAt;
   final List<_ChartPoint> points;
   final int visible, gridRows;
   final int? active;
@@ -505,8 +576,8 @@ class _TrendPainter extends CustomPainter {
       x(index),
       3 +
           (size.height - 6) *
-              (max - points[index].totals[metric.index]) /
-              (max - min),
+              (heightAt?.call(index / math.max(1, visible - 1), metric.index) ??
+                  (max - points[index].totals[metric.index]) / (max - min)),
     );
     if (active case final index?) {
       canvas.drawLine(
@@ -516,7 +587,9 @@ class _TrendPainter extends CustomPainter {
       );
     }
     canvas.save();
-    final progress = Curves.easeOutCubic.transform(reveal.value);
+    final progress = heightAt == null
+        ? Curves.easeOutCubic.transform(reveal.value)
+        : 1.0;
     canvas.clipRect(
       Rect.fromLTWH(0, 0, (x(visible - 1) + 5) * progress, size.height),
     );
@@ -548,7 +621,15 @@ class _TrendPainter extends CustomPainter {
           ..close();
         canvas.drawPath(
           area,
-          Paint()..color = color.withValues(alpha: .15 * opacity),
+          Paint()
+            ..shader = LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                color.withValues(alpha: .28 * opacity),
+                color.withValues(alpha: .015 * opacity),
+              ],
+            ).createShader(Offset.zero & size),
         );
       }
       if (visible == 1) canvas.drawCircle(start, 3, Paint()..color = color);

@@ -56,6 +56,7 @@ class CrmSidebar extends StatelessWidget {
     final initial =
         userName.trim().characters.firstOrNull?.toUpperCase() ?? '·';
     const pages = [0, 1, 3, 2, 4, 5, 6, 8, 10, 9, 7];
+    final visible = pages.where((i) => canView?.call(i) ?? true).toList();
     return DashboardGlass(
       surface: dark ? const Color(0xFF211E23) : const Color(0xFFF9F5F0),
       border: scheme.outlineVariant,
@@ -124,44 +125,94 @@ class CrmSidebar extends StatelessWidget {
                 ),
               ),
               Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    for (final (order, index) in pages.indexed)
-                      if (canView?.call(index) ?? true)
-                        Tooltip(
-                          key: ValueKey(index),
-                          message: crmPages[index].title,
-                          child: _NavigationItem(
-                            title: crmPages[index].title,
-                            icon: crmPageIcons[index],
-                            active: index == selected,
-                            onTap: () => onSelect(index),
-                            progress: progress,
-                            labelOpacity: _reveal(progress, .23 + order * .035),
-                          ),
-                        ),
-                    if (onThemeChanged != null)
-                      SizedBox(
-                        height: 48,
-                        child: details == 0
-                            ? Center(
-                                child: IconButton(
-                                  tooltip: 'Сменить тему',
-                                  onPressed: () => onThemeChanged!(!darkMode),
-                                  icon: Icon(
-                                    darkMode
-                                        ? Icons.dark_mode_rounded
-                                        : Icons.light_mode_rounded,
+                child: LayoutBuilder(
+                  builder: (context, bounds) {
+                    final gap =
+                        ((bounds.maxHeight -
+                                    32 * visible.length -
+                                    (onThemeChanged == null ? 0 : 48)) /
+                                (visible.length +
+                                    (onThemeChanged == null ? 1 : 2)))
+                            .clamp(0.0, double.infinity);
+                    final index = visible.indexOf(selected);
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (index >= 0)
+                          AnimatedPositioned(
+                            top: gap + index * (gap + 32),
+                            height: 30,
+                            left: 0,
+                            right: 0,
+                            duration: dashboardReduceMotion(context)
+                                ? Duration.zero
+                                : const Duration(milliseconds: 380),
+                            curve: Curves.easeOutQuart,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(12),
+                                  gradient: LinearGradient(
+                                    colors: [
+                                      scheme.primary.withValues(alpha: .21),
+                                      scheme.primary.withValues(alpha: .075),
+                                    ],
+                                  ),
+                                  border: Border.all(
+                                    color: scheme.primary.withValues(
+                                      alpha: .35,
+                                    ),
                                   ),
                                 ),
-                              )
-                            : _ThemeSwitch(
-                                darkMode: darkMode,
-                                onChanged: onThemeChanged!,
                               ),
-                      ),
-                  ],
+                            ),
+                          ),
+                        Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            for (final (order, index) in pages.indexed)
+                              if (canView?.call(index) ?? true)
+                                Tooltip(
+                                  key: ValueKey(index),
+                                  message: crmPages[index].title,
+                                  child: _NavigationItem(
+                                    title: crmPages[index].title,
+                                    icon: crmPageIcons[index],
+                                    active: index == selected,
+                                    onTap: () => onSelect(index),
+                                    progress: progress,
+                                    labelOpacity: _reveal(
+                                      progress,
+                                      .23 + order * .035,
+                                    ),
+                                  ),
+                                ),
+                            if (onThemeChanged != null)
+                              SizedBox(
+                                height: 48,
+                                child: details == 0
+                                    ? Center(
+                                        child: IconButton(
+                                          tooltip: 'Сменить тему',
+                                          onPressed: () =>
+                                              onThemeChanged!(!darkMode),
+                                          icon: Icon(
+                                            darkMode
+                                                ? Icons.dark_mode_rounded
+                                                : Icons.light_mode_rounded,
+                                          ),
+                                        ),
+                                      )
+                                    : _ThemeSwitch(
+                                        darkMode: darkMode,
+                                        onChanged: onThemeChanged!,
+                                      ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
               const SizedBox(height: 6),
@@ -291,9 +342,9 @@ class _NavigationItem extends StatelessWidget {
           curve: Curves.easeOutCubic,
           decoration: BoxDecoration(
             borderRadius: shape,
-            color: scheme.primary.withValues(alpha: active ? .14 : 0),
+            color: scheme.primary.withValues(alpha: active ? .025 : 0),
             border: Border.all(
-              color: scheme.primary.withValues(alpha: active ? .32 : 0),
+              color: scheme.primary.withValues(alpha: active ? .08 : 0),
             ),
           ),
           child: Material(
